@@ -1,0 +1,925 @@
+# Switches this game gets on Android (build_android_from_nsp.py puts them in the game's defaults.txt; env.txt and the settings screen still win)
+# DM_VK_RAW_GMEM: raw global memory (gfx_vk_gmem.inc), off unless a game turns it on. On for what comes with it: a storage buffer in a placed pool is bound in place
+# (gfx_vk_gmem_inplace.inc). Without it this game binds storage buffers of 64 MB that the replay copied into the arena whole, a read-only one once a chunk (sb_copy) and a
+# written one at every draw, with a 64 MB snapshot and a write-back (gfx_vk_draw.inc's last storage-buffer case): about 85 GB of copies in two minutes of the attract demo, the
+# arena from 1.5 to 5.6 GB in about 3 s at a course load and the low-memory killer ending the game 36-90 s in, and 46 ms frames with the GPU at 2.4 ms (DM_VK_ALLOC_SITES,
+# DM_VK_ARENA_BIG). With it on an AYN Thor (Adreno 740, Turnip): no arena request of 8 MB or more, the arena at 240 MB, 240 s of the demo without a kill (3 GB still
+# available at the lowest), frame time p50 16.67 ms and p95 16.8-18.4 ms through its last 100 s (2026-11-20)
+DM_VK_RAW_GMEM=1
+# DM_VK_DRIVER_KEEP: a lost device made the next start use the system's driver, and Qualcomm's crashes in this game (libllvm-qgl.so, compiling a compute shader): the
+# picture froze after a race, then the next start crashed. Turnip is tried again whatever its last start did (2026-11-20)
+DM_VK_DRIVER_KEEP=1
+# DM_SPV_LOOPCAP: the loops of one family of 3462 compute shaders (a constant buffer at binding 1, storage buffers at c0+220/196/228/232: eight constant-buffer sizes) leave after 4096 trips
+# (spv_loopcap.h; at 65536 one still ran past 2 s: nested loops with barriers). Seven of them (b54a3551d8c5749a, 13a53b3266029507, 5e191f62de54be4e, 277399fdf0d0057d, 21dc9b56aaf84f1e, befedeafbe3ec28d, e5116083cfde66b8), single workgroups of 28 us when they end, ran past the driver's 2 s in races on an AYN
+# Thor (DM_VK_BC named them), and three such hangs lost the device (2026-11-20)
+DM_SPV_LOOPCAP_N=4096
+# 11-22: also the compute shaders that walk lists of 320-byte nodes from a pool of 4,096 (heads at c0+0x390, nodes at c0+0x3a0, counters at c0+0x360; DM_VK_BC
+# named them in City Trial hangs): a list holds at most 4,096 nodes, so the cap cuts no real walk, and a torn list costs a frame instead of a frozen match. Their
+# barriers sit inside the loops only where the walk is uniform (SPIR-V requires it), so every invocation reaches the cap on the same trip: 6735f3e5928792b5 0cadc08613e7657d 58943cd07344d995 6eb4a59cfe57e6d4
+# 11-23: on Android only the first 59 shaders of the list were ever capped (front_android.c read each line into 1,024 bytes; fixed: getline). With the whole
+# list read, and the family's 2-loop variants added (7,867 shaders), City Trial hung the GPU 12 times in 5 minutes instead of about once in 3.5 and froze: their loops
+# hold barriers, and a per-invocation trip counter makes such a loop's exit look divergent to the compiler (a barrier in divergent control flow). No list for now:
+# the 11-20 list and the list walkers are in git (2ccde298); DM_VK_BC named 1927ff971edb3600 in the one hang of a 10-minute uncapped match with breadcrumbs (11-23).
+# DM_SPV_SHFENCE (off): a workgroup memory fence before each shared memory load, atomic or call that a store of the same invocation may reach with no barrier between
+# (spv_shfence.h, nxnative's SharedMemoryFence: warps that take their lanes to run in lockstep), for the City Trial hangs in the list kernel family. family: its 7,864
+# modules, 175,875 fences. Not tried on the Thor yet (2026-11-23). To try it, in env.txt (its pipelines miss the cache once):
+#   DM_SPV_SHFENCE=family,6eb4a59cfe57e6d4
+#   DM_SPV_WATCH=1927ff971edb3600,58943cd07344d995,6eb4a59cfe57e6d4,6735f3e5928792b5,0cadc08613e7657d
+# Those are the shaders DM_VK_BC named in City Trial hangs: 1927ff971edb3600 (12 fences) and 58943cd07344d995 (14) are of the family; 6eb4a59cfe57e6d4 is not (c0
+# words 196, 200, 204 only) and is taken by its key (2); 6735f3e5928792b5 and 0cadc08613e7657d have no shared memory, so no value of the switch changes them, and a
+# hang DM_VK_BC names there says nothing about the fences. The per-module log stops after 16 modules, and the watch list makes each of those say what it got
+# (, ). For another hung key: test_spv_shfence with
+# DM_SPV_SHFENCE_MODULES=<its .spv> says offline whether it gets fences, and DM_SPV_SHFENCE=family,<key> takes it if it is not of the family
+#DM_SPV_SHFENCE=family,6eb4a59cfe57e6d4
+# DM_SPV_LOOPCOUNT (a diagnostic, off): =family, every loop of the family above counts its trips and leaves as before (spv_loopcount.h, gfx_vk_loopcount.inc);
+# after a cut or lost submission the log names the 8 loops whose counts rose since the host's last copy of them (),
+# and the minute's statistics the loops seen running (0 there: the counters do not work, and a report after a hang says nothing) and the top 4 once one passes 65536.
+# Its pipelines go to a cache file of their own (<the cache>.lcnt, started from the normal one, which is left as it is); its first start compiles the family's
+# rewritten pipelines, so pause the app once after it to have them written; later starts take them from that file (2026-11-23).
+#DM_SPV_LOOPCOUNT=family
+# DM_ALIAS_UNMAP_HOLD_MS: the game's own wait at main+0x2ecff24 read an alias page right after the game unmapped it (README, Open), 40 s into the menus on an AYN Thor:
+# given-back alias pages keep their bytes, read-only, for 2 s (read as zeros, the same thread went on to a null pointer at main+0xc624d8) (2026-11-20)
+DM_ALIAS_UNMAP_HOLD_MS=2000
+# DM_CODEC_REG_PENDING: the movie player waits on a registered buffer's first sync and then asks for its picture; read as reached at once, it got none and a
+# crash at main+0xc624d8 followed when a movie began (hle_codec_video.c cv_dec_reg) (2026-11-20)
+DM_CODEC_REG_PENDING=1
+# DM_VK_COP_ORDERED: a buffer copy or fill of 1 MB or more waited for every write-back in flight, about once a race frame: the GPU drained each frame and the replay and
+# the GPU took turns (48 ms frames with 26 ms of replay CPU and 32 ms of GPU) (gfx_vk.c cop_add) (2026-11-20)
+DM_VK_COP_ORDERED=1
+# DM_VK_UPDATE_GPU: uniform buffer updates over memory the GPU still wrote made the replay submit and wait (about 45% of its race time blocked, 12,298 such waits in
+# 8 minutes): recorded on the GPU with vkCmdUpdateBuffer instead (gfx_vk_gmem_inplace.inc gm_update_gpu) (2026-11-20)
+DM_VK_UPDATE_GPU=1
+# DM_SPV_LOOPCAP_ALL: every other compute shader's loops leave after 8192 trips, as the yuzu family's loop safety checks (on by default; Kirby runs with them on Lichii) (2026-11-20)
+# OFF since 2026-11-20 evening: with it the first test race hung twice in the menus and lost the GPU at 354 s (the hung submissions held shaders it had capped, 6735f3e5928792b5 /
+# 6eb4a59cfe57e6d4); the 22-minute clean session before had only the listed shaders capped. Set DM_SPV_LOOPCAP_ALL=8192 in env.txt to try it again.
+#DM_SPV_LOOPCAP_ALL=8192
+# DM_SPV_LOOPCAP_GFX: the menus' 1280x720 anti-aliasing pass f2186b6fedd324ab (a fragment shader: four edge searches that step by -2 x a uniform's pixel size while the edge texel
+# is over 0.8281) leaves each search after 256 trips. On a Retroid Pocket Duo (Adreno 722, Turnip) the menus hung the GPU for 0.2-58 s, 2-15 times a run, in submissions with no
+# dispatch in them (DM_VK_BC: 0 dispatches ended) and with frame generation and the square upscaler's direct write off alike; it is the one shader of their draws with loops
+# whose trips the data decides (2026-12-04)
+DM_SPV_LOOPCAP_GFX=f2186b6fedd324ab
+# DM_VK_COPY_GPU: small copies over memory the GPU still writes recorded on the GPU (vkCmdCopyBuffer) instead of waiting for it: all 12,946 small copies of a 9-minute race run
+# waited for the current submission (gfx_vk_gmem_inplace.inc gm_copy_gpu) (2026-11-20)
+DM_VK_COPY_GPU=1
+# DM_VK_VIN_CAST: a 32-bit vertex attribute read as another type (R32_FLOAT read as uint) bound as it is, bit-identical, where the shader reads none of the components the
+# format lacks: about one such stream a race frame lay over a compute dispatch's pending write and made the replay wait (gfx_vk_draw.inc va_cast) (2026-11-20)
+DM_VK_VIN_CAST=1
+# DM_VK_FILL_BIG_GPU: large buffer fills into placed pools recorded on the GPU there instead of queued for the completion thread: a 4 MB clear about once a race frame that
+# later draws read made about 6,900 waits for the GPU in 7 minutes (gfx_vk_gmem_inplace.inc gm_fill_big) (2026-11-20)
+DM_VK_FILL_BIG_GPU=1
+# DM_VK_MID_DRAWS: a submission sent to the GPU every 16 draws in the middle of a pass instead of 64, so the GPU starts sooner and idles less waiting for the replay. Race
+# frame medians on the Thor, 7-minute runs: 512 draws 47.2 ms, 64 41.9, 32 38.8, 16 37.7, 8 42.3 (2026-11-21)
+DM_VK_MID_DRAWS=16
+# DM_VK_TEX_ARR_MEMO: the 1,024-element texture arrays of 2,541 shaders resolved once per shader while their handles and tokens stay the same, instead of twice per draw
+# (gfx_vk_draw.inc tam_t): race frame median 38.9 -> 37.2 ms, 1.42 M arrays from the memo in 9 minutes, screenshots correct (2026-11-21)
+DM_VK_TEX_ARR_MEMO=1
+# uniform buffer rebinds whose pages are unwritten since a stamp skip the compare (12-17, Thor attract demo: 48.4 vs 42.6 fps, 3 of 3 rounds)
+DM_VK_UB_TRUST=1
+# Render scale: the 3D scene at the game's own resolution level 1, 1536x864 (0.8 of 1920x1080), instead of level 0. Handheld runs at level 0 with the dynamic
+# resolution off; main+0x5b6f4c0 (csel w8, w12, wzr, ne: the dynamic level or 0) made mov w8, #1, for build 1.3.3 only (@ the instruction it replaces: another build
+# is left alone with a red line). Below level 0 the game upscales with one of 19 NDSR networks (8e1f2bfeed153d12 at level 1: 67 ms of the Thor's frame), replaced by a
+# bilinear scale (gfx_vk_upsq.inc; :raw for the 9 that end with no sRGB decode). Race medians on the Thor: level 0 36.0 ms, level 1 32.3 ms, level 2 (1280x720) 31.1 ms;
+# race screenshots at levels 1 and 2 correct, colour as level 0's (2026-11-21). DM_POKE= (empty) in env.txt: the game's own size
+# Level 2 (1280x720) since 11-22: with the early SyncWait, race medians 28.5 ms at level 1 and 26.3 ms at level 2 (results-screen colour as level 1).
+# Level 5 (960x540) since 12-15: the game's levels are a table of 7 scales (main 0x5e86188: 1, 1.25, 1.5, 1.667, 1.714, 2, 2.5 of 1920x1080; past 6 it reads
+# beyond it and the scene is blank). Standing in City Trial (hot, charging, noisy): 720p about 38 fps, 960x540 about 41, 640x360 (level 6) about 36; the user drove
+# it at speed: . Its network fc2f8e5de188c665 is replaced (the bilinear scale). Level 2 (1280x720): 0x52800048
+# + the game's three scalability presets forced to their lowest (12-17): the setters of RuntimeScalability.ViewDistanceQuality / ShadowQuality / EffectQuality
+# (main+0x102d9e4 / 0x102da14 / 0x102da44: clamp the index to the preset table, copy the preset) store index 0 whatever they are given (csel -> mov w8,#0).
+# Thor attract demo, 3 alternated rounds: 50.8 vs 45.6 fps, slow-frame draws ~511 -> ~454-514; the highest index was 675 draws, 27 ms GPU. Pictures normal
+# View distance below the lowest preset (12-17): the view setter stores index 0 then its own {MeshLODBias 1, MeshLODDistanceScale 0.5} (preset = int + float at +0x6c;
+# a bigger scale gave more draws). 4 rounds 51.1 vs 47.5 fps. Undo: main+0x102da00=0x52800008@0x1a88b3e8 alone (the game's lowest preset)
+# MeshLODBias 0 since 12-18 (mov w8,#0 at 0x102da00; distance scale 0.5 kept): with any bias (the game's lowest preset too) the beams of the City Trial
+# stadium Beam Gauntlet were missing (user's drives: back with bias 0, the shadow and effect presets ruled out one at a time)
+DM_POKE=main+0x5b6f4c0=0x528000a8@0x1a9f1188,main+0x102da00=0x52800008@0x1a88b3e8,main+0x102da04=0x52a7e00a@0xb9006808,main+0x102da08=0x290d201f@0xf868d928,main+0x102da0c=0xb900700a@0xf806c008,main+0x102da30=0x52800008@0x1a88b3e8,main+0x102da60=0x52800008@0x1a88b3e8
+DM_VK_UPSCALER_SQUARE_CS=fc2f8e5de188c665,81ddbd3888386395,3dd952aa14b7c000,8e1f2bfeed153d12,f44a7d500658de84,771fbd62bcda47ba,7665aaa980e1f4fc,5d0713975a3d3b7e,11f4525fb6ccfdd0,c57885ca6ff0327e,dc61a7d1dbda5a65:raw,9badd23a1111e0ce:raw,b096298fba4d885e:raw,af4f5e6f1b0fca81:raw,f809de4b7aab2c96:raw,6a4bd9c2b3b12347:raw,8b8bd2305b784d5f:raw,805f2de96bd6d78d:raw,cd2e47d5a9a23ee1:raw
+# SyncWait on a queue receipt ends once the replay has encoded it: Kirby waits on the frame it has just fenced, and the GPU's 6 ms tail then idled the next frame.
+# Race frames 32.3 -> 28.5 ms on an AYN Thor (11-22, no visible glitches). DM_NVN_SYNC_ENCODED=0 in env.txt turns it off.
+# OFF since 11-22 noon: with it the game rewrote buffers the GPU was still reading. Draws of 107,265-107,269 instances (64 expected: a 1302-vertex mesh)
+# and torn linked lists walked by compute 6735f3e5928792b5 hung the GPU 7-8 times a race (se1, sel2) and in City Trial; the driver resets took Tailscale and the launcher down.
+# DM_NVN_SYNC_ENCODED=1 in env.txt to try it again.
+#DM_NVN_SYNC_ENCODED=1
+# DM_VK_CS_PREWARM: the compute pipelines of earlier sessions made again at start, beside the graphics list on threads of their own (gfx_vk_draw.inc ck_main; the
+# list is <pipeline cache>.ckeys1, written from the first start with this on, made again from the next). A 17-minute City Trial session made 1,282 compute pipelines on
+# the replay thread (58.7 s in all, one frame 3.7 s for 12), and in races a compute shader met for the first time cost about 14 ms even where the driver's cache had it
+# (its loading: this game's 8,092 compute shaders average 602 KB of SPIR-V). 2048: one such session's 1,282 and room for what a race session adds (the list keeps the
+# order its shaders were first met in); a compute pipeline holds driver memory, so fewer than the graphics list's 3000, whose 34,000-entry whole cost about 1 GB. The
+# shaders load without the replay's lock, on DM_VK_CS_PREWARM_THREADS low-priority threads (default 2), and the module a build makes is dropped after it (Turnip takes
+# module identifiers). DM_VK_CS_PREWARM=0 in env.txt turns it off.
+# 5000 (the whole list, about 4,950 shaders, 47-59 s at the start, done before the first race): measured on the AYN Thor 12-09. With 2048 a race met the rest one by
+# one on the replay thread (about 14 ms a shader, lm_code's rewrites: the profile inside hitch frames was lm_code 15%, spv_wide_b 7%, spv_tgs_bytes 3.4%), 7-14 frames
+# over 100 ms in each race's first 30-40 s (run tl1); with 5000, 0 in three races of run cs5a, frames over 100 ms left only on loading and results screens.
+# Resident about 300 MB more (5.1 GB against 4.8 at the run's end), fps the same
+# Graphics start-up list: Kirby has 3,790 pipelines (the default cap 3000 left 790 to be built in City Trial, 12-14)
+# 12000 since 12-24: the list had grown to 7,652, and the 1,652 past 6000 (the newest: Road Trip's) were built as they were met. Its next area then built 25 in one frame
+# while the car drives; with the whole list none, and that frame's submit went from 148-172 ms to 68-84. The list takes 26 s in the background instead of 20 at the start
+DM_VK_PREWARM=12000
+# The shader rewrites' results kept across starts (12-15): verified on the Thor, 10,359 of 10,359 the same as rewritten; the compute list 24 s instead of 66-79 s
+DM_LMCACHE=1
+DM_VK_CS_PREWARM=5000
+# DM_VK_CS_FILL: after that list, the compute shaders no session has dispatched yet (cs_keys.txt beside the spv folder: shader_facts.tsv's 8,092 keys) compiled into
+# the driver's disk shader cache on one low-priority thread on the small cores, at most this many a start (gfx_vk_draw.inc ck_fill). 12-01, TurnipZ 0.5.0: every slow
+# compute build of two City Trial matches (31, 0.2-0.8 s each on the replay thread) was a shader met for the first time. Needs the driver's disk cache (vk_driver.c,
+# a DM_VK_DRIVER Turnip); it stops by itself without one. DM_VK_CS_FILL=1000 in env.txt turns it on again.
+# OFF since 12-02: the fill was running in the 12-02 low-memory kills (73 s in); the 12-03 prepare screen (DM_VK_PREPARE below) builds the same shaders up front
+DM_VK_CS_FILL=0
+# DM_VK_HARR_POOL: the 8,192-element texture arrays of 2,541 shaders (their handles in uniform buffers c4-c8, Ryujinx's BindlessToArray) read by the shaders through the
+# texture and sampler pools by ID (spv_hpool.h, then spv_pool.h's pool set), as Banana Native does, instead of being resolved and written element by element for every
+# draw: stage_textures, stage_set and the array memo (tam_same) with the views behind it (vt_get_) were about 40% of the replay thread in a race on an AYN Thor
+# (2026-12-02). Every candidate array of the game's shaders converts offline (test_spv_hpool.py over the spv folder, spirv-val before and after spv_pool). Not run on
+# the Thor yet: a texture first read through the pool reads 0 until the next chunk's pool_sync makes its view (a frame of missing textures at most, as Ocarina of Time's
+# pool shaders have), and pool_sync scans the marks once a chunk (DM_VK_MID_DRAWS=16 makes many chunks). DM_VK_HARR_POOL=0 in env.txt turns it off;
+# DM_VK_HARR_POOL_SKIP=<key>,... keeps those shaders' arrays as descriptor arrays
+DM_VK_HARR_POOL=1
+# 12-13: a dispatch's pool arrays are made before it runs (gfx_vk_pool.inc hp_premark): the menu's baked vertex light (dc18d866b6690050, run once at load) read
+# probe atlases no earlier shader had read as 0, and the video box and Online Match phone had no ambient light. DM_VK_POOL_PREMARK=0 turns it off
+# DM_VK_PREPARE: at the first start after a new host build, SPIR-V set or driver (its stamp beside the pipeline cache says which), the game is held at its 30th frame
+# behind a "Compiling shaders" screen while 6 threads (DM_VK_PREPARE_THREADS) build every graphics and compute list entry and every compute shader of cs_keys.txt not
+# done yet; Skip (or B) lets it go and the rest is built during play and at the next start (gfx_vk_prepare.inc). Cold on the Thor's TurnipZ: the lists' 5,858 graphics
+# and 3,808 compute entries and about 4,300 more compute shaders, estimated 20-35 minutes once; a warm one (nothing new for the driver) about a minute.
+# DM_VK_PREPARE=0 in env.txt turns it off, 2 prepares at every start (2026-12-03)
+DM_VK_PREPARE=1
+# DM_VK_PREPARE_HOST: stands for the build in the preparation's stamp: a new build only prepares again when this changes (change it when shader translation changes)
+DM_VK_PREPARE_HOST=kar-1
+# DM_PCACHE_LOAD=0: the app's pipeline cache file (568 MB on the Thor) is not read whole at the start; Mesa's disk cache (vk_driver.c) serves the same pipelines entry by entry.
+# AYN Thor races (12-09, pcA vs pcB1/pcB2): the native heap 1.64 GB -> 0.6 GB (most of it had sat in swap), graphics memory 2.6 -> 1.6-1.9 GB, swap at the race's end
+# 2.7 -> 1.2-1.4 GB, MemAvailable mid-race 3.4-3.7 -> 4.6-4.8 GB; frames over 100 ms the same (about 17-18 s a race). Applies only with a disk cache that has entries
+DM_PCACHE_LOAD=0
+# ---- The AYN Thor play setup (12-11): what the owner's env.txt carried, so the app plays this way with no env.txt ----
+# DM_VK_DRIVER: TurnipZ 0.5.0 (libvulkan_freedreno.so saved as turnipz05.so beside env.txt). Without that file the start logs a red line and runs on the system's driver
+DM_VK_DRIVER=turnipz05.so
+# DM_AUDIO_PACE=game: silence instead of running ahead while the audio is ahead of the game (hle_audren.c), as the game runs under 60 fps
+DM_AUDIO_PACE=game
+# DM_MEM_CAP_GB / DM_MEM_FLOOR_MB: the memory watchdog's cap and floor, measured on the Thor's 16 GB (3.4 GB or more still available through 25 races, 12-11)
+DM_MEM_CAP_GB=10
+DM_MEM_FLOOR_MB=800
+# DM_FRAMEGEN=2: one generated frame between the game's (front_fg.inc), with Lossless.dll beside env.txt; without the DLL frame generation stays off with a log line.
+# Races about 33 game fps shown as about 60 on the Thor; costs about 1 ms of GPU a frame (12-10)
+DM_FRAMEGEN=2
+# DM_VK_PREPARE_THREADS=4: the prepare screen's builder threads (6 by default), as the Thor has played since 12-09
+DM_VK_PREPARE_THREADS=4
+# Texture pools backed by a file in the app storage: written once per area load, then clean pages the kernel can drop instead of compressed swap (on in every Thor test and play session since 11-22)
+DM_VK_POOL_FILEBACK=texture
+# The lower screen (12-12): the game's own HUD pieces drawn there at its resolution and left out of the upper picture (gfx_vk_bottom.inc; DM_BOTTOM_SCREEN=0 in env.txt: off).
+# Rules: group,mode,fragment shader,vertex shader,texture w,h,target w,h (from the frame dumps of City Trial and a race). Groups: the game's 1920x1080 HUD rectangle : the lower screen's.
+# 0 the map (City Trial's island map with its arrow, a race's track map), 1 the speedometer, 2 a race's place, 3 a race's lap counter, 4 a race's progress bar (the riders' faces up a line), 5 the boost gauge. Each piece keeps the corner it was made for (place bottom left, lap top right); the map fills the screen, and a tap on the lower screen swaps it with the speedometer (mode a: below until the tap, b: below after it), which then fills it instead
+# 12-14 (the user: ): the machine pick's backdrop and the fades (1e0f2e9d with a 400x400 or 272x4 texture, full screen) are left alone
+# above (n) on the screens that cut by shader, rtoption (the machine pick) cuts nothing now (its own black fills came through); 12-14 later: on the road the 1x1 fills too (the TIME UP flash); ahead of their cuts: no black boxes below, no holes in a fade above
+# 12-23: a race's loading screen (Air Ride, Top Ride), as the stadiums' (the user: ): it is made of layers, the
+# backdrop (1920x990), the player's card (1920x693), a tile a rival (their width by their number), the footer: the card larger above, the course, the rivals in
+# two rows (cut between two, never through one) and the laps below. 152-153 five rivals, 154-155 three, 156-157 two, four or six, 158-159 seven, 160 one
+DM_BOT_SCREEN48=rcload:10fa819f,1920,990
+DM_BOT_ART31=rcload:picture,0,0,280,1080,85,8
+DM_BOT_G152=0,693,1152,297:0,217,1240,320
+DM_BOT_G153=1152,693,768,297:207,553,827,320
+DM_BOT_G154=0,693,1280,297:0,249,1240,288
+DM_BOT_G155=1280,693,640,297:310,553,620,288
+DM_BOT_G156=0,693,960,297:67,195,1105,342
+DM_BOT_G157=960,693,960,297:67,553,1105,342
+DM_BOT_G158=0,693,1097.1,297:0,201,1240,336
+DM_BOT_G159=1097.1,693,822.9,297:155,553,930,336
+DM_BOT_G160=0,693,1920,297:0,449,1240,192
+DM_BOT_G161=980,990,940,90:0,40,1240,119
+DM_BOT_G162=0,990,600,90:230,925,780,117
+DM_BOT_G163=0,0,1920,690:0,0,1920,1080
+DM_BOT_G164=140,0,1760,693:0,162,1920,756
+DM_BOT_RULES=rtoption/211,M~,03508888,*,1920,1080,1920,1080,43,1,1;rtoption/211,h~,03508888,*,1920,1080,1920,1080,43,1036,1036;svq/209,H~>,1e0f2e9d,*,1,1,1920,1080,43;svq/210,H~>,9f45d92d,*,4096,4096,1920,1080,43;svq/208,h~>,d51a8e86,*,0,0,1920,1080,43;svq/208,n~>,1e0f2e9d,*,1920,1080,1920,1080,43;svq/208,n~>,0054e618,*,1920,1080,1920,1080,43;svq/208,n~>,48b79948,*,1920,1080,1920,1080,43;svq/55,R~>,*,*,0,0,1920,1080,43;svq/208,p~>,*,*,0,0,1920,1080,43;svq/208,h~,03508888,*,0,0,1920,1080,43;svq/208,h~,1cd803ee,*,0,0,1920,1080,43;svq/208,h~,92cffbe0,*,0,0,1920,1080,43;svq/208,h~,d51a8e86,*,0,0,1920,1080,43;svq/208,h~,f27f5378,*,68,68,1920,1080,43;svq/208,h~,f27f5378,*,64,64,1920,1080,43;svq/208,h~,1e0f2e9d,*,100,100,1920,1080,43;svq/209,H~,1e0f2e9d,*,1,1,1920,1080,43;svq/208,n~,*,*,0,0,1920,1080,43;svl/54-55,p~>,03508888,*,0,0,1920,1080,43;svl/54-55,p~>,1cd803ee,*,0,0,1920,1080,43;svl/54-55,p~>,92cffbe0,*,0,0,1920,1080,43;svl/54-55,p~>,d51a8e86,*,0,0,1920,1080,43;svl/54-55,p~>,f27f5378,*,64,64,1920,1080,43;svl/54-55,p~>,f27f5378,*,68,68,1920,1080,43;svl/54-55,p~>,1e0f2e9d,*,100,100,1920,1080,43;svl/54,n~>,1e0f2e9d,*,1920,1080,1920,1080,43;svl/54,n~>,0054e618,*,1920,1080,1920,1080,43;svl/54,n~>,48b79948,*,1920,1080,1920,1080,43;svl/54,h~>,*,*,0,0,1920,1080,43;svl/54,n~,*,*,0,0,1920,1080,43;nextst/50,n,0054e618,*,1920,1080;nextst/50,n,48b79948,*,1920,1080;nextst/50,n,*,3daeb6ec,0,0,1920,1080,43;nextst/50-53,p,*,*,0,0,1920,1080,43;rtchal/79,m~,1e0f2e9d,*,68,68,1920,1080;rtchal/79,m~,1e0f2e9d,*,120,120,1920,1080;rtchal/79,m~,1e0f2e9d,*,780,960,1920,1080;rtcount/79,m~,1e0f2e9d,*,68,68,1920,1080;rtcount/79,m~,1e0f2e9d,*,120,120,1920,1080;rtcount/79,m~,1e0f2e9d,*,780,960,1920,1080;rtmap/79,m~,1e0f2e9d,*,68,68,1920,1080;rtmap/79,m~,1e0f2e9d,*,120,120,1920,1080;rtmap/79,m~,1e0f2e9d,*,780,960,1920,1080;rtchal/79,n~,1e0f2e9d,*,532,72,1920,1080;rtchal/79,n~,1e0f2e9d,*,88,88,1920,1080;rtchal/79,n~,1e0f2e9d,*,44,88,1920,1080;rtchal/169,r~,1e0f2e9d,*,0,0,1920,1080;tride/215,n~,10fa819f,*,0,0,1920,1080;tride/215,n~,1e0f2e9d,*,24,16,1920,1080;tride/215,n~,1e0f2e9d,*,72,16,1920,1080;tride/215,n~,1e0f2e9d,*,40,40,1920,1080;tride/215,n~,1e0f2e9d,*,40,32,1920,1080;tride/69,r~,1e0f2e9d,*,0,0,1920,1080;tride/68,r~,*,*,0,0,1920,1080,43;rtoption/166-168,z~,*,*,0,0,1920,1080,37;rtoption/179,H~,*,*,0,0,1920,1080,43;rtoption/165@166-167,p~,*,*,0,0,1920,1080;rcload/152-153,p,10fa819f,*,384,297;rcload/154-155,p,10fa819f,*,640,297;rcload/156-157,p,10fa819f,*,960,297;rcload/156-157,p,10fa819f,*,480,297;rcload/156-157,p,10fa819f,*,320,297;rcload/158-159,p,10fa819f,*,274,297;rcload/158-159,p,10fa819f,*,275,297;rcload/160,p,10fa819f,*,1920,297;rcload/161-162,p,10fa819f,*,1920,90;rcload/163,z~,10fa819f,*,1920,990;rcload/164,z~,10fa819f,*,1920,693;rcload/163,h~,10fa819f,*,1920,300;rtshop/48,n~,*,*,960,540;rtshop/140@142-147,p~,*,*,0,0,1920,1080,43;ctvote/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;ctvote/48,n~k,10fa819f,*,1920,1080,1920,1080,43;ctvote/200-201@202,p~,*,*,0,0,1920,1080,43;ctstats/48,n~,10fa819f,*,0,0,1920,1080,43;ctstats/48,n~,69d8f878,*,0,0,1920,1080,43;ctstats/48,n~,123db5ce,*,0,0,1920,1080,43;ctstats/48,n~,14f17c20,*,0,0,1920,1080,43;ctstats/48,n~,1e0f2e9d,*,1920,1080,1920,1080,43;ctstats/204,N~,1e0f2e9d,*,1,1,1920,1080,43;ctstats/203,m~,03508888,*,0,0,1920,1080,43;ctstats/203,r~,*,*,0,0,1920,1080,43;rtcount/204,N~,1e0f2e9d,*,1,1,1920,1080;stload/127,z~k,10fa819f,*,1920,1080,1920,1080,43;stload/48,n~,cfc96189,*,1,1;stload/134-135@120,p~3,*,*,0,0,1920,1080,43;stload/205-207@120,p~5,*,*,0,0,1920,1080,43;stload/136-136@120,p~2,*,*,0,0,1920,1080,43;stload/138-139@120,p~7,*,*,0,0,1920,1080,43;stload/194-196@120,p~8,*,*,0,0,1920,1080,43;stload/197-199@120,p~6,*,*,0,0,1920,1080,43;stload/118-119@120,p~,*,*,0,0,1920,1080,43;ctlobby/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;ctlobby/48,n~k,10fa819f,*,1920,1080,1920,1080,43;ctlobby/125,z~,bbc3a47f,*,0,0,1920,1080,43;ctlobby/125,z~,03508888,*,1920,1080,1920,1080,43,16,1024;ctlobby/125-126,z~,*,*,0,0,1920,1080,37;ctlobby/121-124@125,p~,*,*,0,0,1920,1080,43;ctcpu/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;ctcpu/48,n~k,10fa819f,*,1920,1080,1920,1080,43;ctcpu/38-39@102,p~,*,*,0,0,1920,1080,43;ctgo/48,n~,*,*,0,0,0,0;rtpick/148,h~,f27f5378,*,56,56,1920,1080;rtpick/148,H~,1e0f2e9d,*,1,1,1920,1080;rtpick/170,r~,10fa819f,*,1200,1200,1920,1080;rtpick/48,r~,*,*,0,0,1920,1080,43;cinema/48,r~,*,*,0,0,1920,1080,43;cinema/5,r~,10fa819f,*,38,820,1920,1080;rtpick/109,r~,*,*,0,0,1920,1080,43;rtpick/110,r~,*,*,0,0,1920,1080,43;rtpick/111,r~,*,*,0,0,1920,1080,43;rtpick/112,r~,*,*,0,0,1920,1080,43;rtpick/113,r~,*,*,0,0,1920,1080,43;rtpick/114,r~,*,*,0,0,1920,1080,43;rtpick/115,H~,*,*,0,0,1920,1080,43;rtpick/45,r~,*,*,0,0,1920,1080,43;rtpick/141,r~,*,*,0,0,1920,1080,43;rtroad/48,n~,1e0f2e9d,*,64,32;rtroad/48,n~,1e0f2e9d,*,4,116;rtroad/48,n~,10fa819f,*,611,411;rtroad/48,n~,1e0f2e9d,*,272,272;rtmsel/48,n~,1e0f2e9d,*,64,32;rtmsel/48,n~,1e0f2e9d,*,4,116;rtmsel/48,n~,1e0f2e9d,*,272,272;rtcount/64,n~,1e0f2e9d,*,400,400,1920,1080;rtcount/64,n~,1e0f2e9d,*,272,4,1920,1080;rtload/79,m,1e0f2e9d,*,120,120,1920,1080;rtload/79,m,1e0f2e9d,*,68,68,1920,1080;rtload/79,m,1e0f2e9d,*,780,960,1920,1080;rtload/79,m,1e0f2e9d,*,65535,65535,1920,1080;rtcount/79,n~,1e0f2e9d,*,532,72,1920,1080;rtcount/79,n~,1e0f2e9d,*,88,88,1920,1080;rtcount/79,n~,1e0f2e9d,*,44,88,1920,1080;rtcount/64,h~,ea10076a,*,1,1,1920,1080,43,20,8;rtcount/64,h~,2a6bacb0,*,1,1,1920,1080,43,20,8;rtcount/64,r~,ea10076a,*,0,0,1920,1080,43;rtcount/64,r~,c0572862,*,0,0,1920,1080,43;rtcount/64,r~,3d8af22e,*,0,0,1920,1080,43;rtcount/65,r~,1e0f2e9d,*,0,0,1920,1080,43;rtcount/66,m~,10fa819f,*,38,820,1920,1080;rtfail/56,r~,*,*,0,0,1920,1080,43;rtfail/56,n~,*,*,0,0,1920,1080,43;rtmsel/5,m~,10fa819f,*,38,820,1920,1080;rtmsel/27,m~,8ebfaa3e,*,168,28,1920,1080;rtmsel/27,m~,8ebfaa3e,*,220,48,1920,1080;rtmsel/27,m~,8db710ce,*,0,0,1920,1080;rtmsel/27,m~,bbd5e6ee,*,0,0,1920,1080;rtmsel/48,r~,*,*,0,0,1920,1080,43;rtmsel/49,r~,*,*,0,0,1920,1080,43;rtroad/5,m~,10fa819f,*,38,820,1920,1080;rtroad/27,m~,8ebfaa3e,*,168,28,1920,1080;rtroad/27,m~,8ebfaa3e,*,220,48,1920,1080;rtroad/27,m~,8db710ce,*,0,0,1920,1080;rtroad/27,m~,bbd5e6ee,*,0,0,1920,1080;rtroad/48,r~,*,*,0,0,1920,1080,43;rtload/48,r~,*,*,0,0,1920,1080,43;rtroad/49,r~,*,*,0,0,1920,1080,43;rtvictory/171,r,10fa819f,*,430,106,1920,1080;rtvictory/171,r,f27f5378,*,112,88,1920,1080;rtvictory/172,r,*,*,4096,4096,1920,1080;rtvictory/172,r,1e0f2e9d,*,364,80,1920,1080;rtvictory/173,r,9f45d92d,*,0,0,1920,1080;rtvictory/173,r,1e0f2e9d,*,256,256,1920,1080;rtvictory/173,H,1e0f2e9d,*,1,1,1920,1080;rtvictory/174,H,f27f5378,*,20,20,1920,1080;rtvictory/174,H,1e0f2e9d,*,256,256,1920,1080;rtvictory/174,H,1e0f2e9d,*,1,1,1920,1080;rtvictory/174,r,f27f5378,*,0,0,1920,1080;rtvictory/174,r,1e0f2e9d,*,0,0,1920,1080;rtvictory/175,m,10fa819f,*,38,820,1920,1080;rtvictory/117,m~,aa56dd30,*,0,0,1920,1080;rtvictory/137,m~,2aa3888d,*,0,0,1920,1080;rtvictory/137,r,1e0f2e9d,*,212,212,1920,1080;rtvictory/137,r,1e0f2e9d,*,56,56,1920,1080;rtvictory/116,H,*,*,0,0,1920,1080;title/11,m,e7ef0964,*,4096,4096,1920,1080;title/19,c~,8ebfaa3e,*,256,8,1920,1080;title/13,c~,ac4e3f34,*,64,64,1920,1080;title/13,c~,59e56b12,*,32,64,1920,1080;title/14,c~,1e0f2e9d,*,1,1,1920,1080;rttitle/10,m,1cf69492,*,4096,4096,1920,1080;rttitle/10,m,9f45d92d,*,4096,4096,1920,1080;rttitle/10,m,f27f5378,*,72,72,1920,1080;rttitle/10,m,1e0f2e9d,*,320,320,1920,1080;msgbox/218-220,p,10fa819f,*,1600,836,1920,1080;msgbig/221,m,f27f5378,*,620,440,1920,1080;msgbig/9,m,1e0f2e9d,*,1,1,1920,1080;msgbig/9,m,1e0f2e9d,*,132,396,1920,1080;msgbig/9,m,03508888,*,1920,1080,1920,1080,0,132,132;msgbig/9,m,9f45d92d,*,4096,4096,1920,1080;msgbig/9,m,f27f5378,*,96,96,1920,1080;msgbig/9,m,ea10076a,*,400,240,1920,1080;msgbig/9,m,ea10076a,*,1,1,1920,1080;msgbig/9,m,1e0f2e9d,*,320,320,1920,1080;msgbig/9,m,1e0f2e9d,*,320,20,1920,1080;msgbig/9,m,1e0f2e9d,*,80,80,1920,1080;msgbig/222,r,1e0f2e9d,*,0,0,1920,1080;msgbig/222,r,f27f5378,*,0,0,1920,1080;msgbig/222,r,03508888,*,0,0,1920,1080;msgbig/222,r,d2defc75,*,0,0,1920,1080;0,H,0350888846b660d6,*,0,0,1920,1080,0,1,1;187,N,0350888846b660d6,*,0,0,1920,1080,43,1,1;0,a,0350888846b660d6,*,0,0,1920,1080;188,a,9a395cb128fb04c8,*,0,0,1920,1080,43,60,60;0,a,9a395cb128fb04c8,*,0,0,1920,1080;0,h,ea10076a,*,240,240,1920,1080;0,a,1b6125d4,*,240,240,1920,1080;1,b,1bcfaf8276b38032,*,460,540,1920,1080;4,m,10fa819f,*,250,500,1920,1080;5,m,10fa819f,*,38,820,1920,1080;rewards/79,r~,1e0f2e9d,*,120,120,1920,1080;rewards/79,r~,1e0f2e9d,*,68,68,1920,1080;rewards/79,r~,1e0f2e9d,*,780,960,1920,1080;rewards/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;rewards/183,n~,03508888,*,1920,1080,1920,1080,43,1920,1080;rewards/183,n~,92cffbe0,*,1920,1080,1920,1080,43,1920,20;rewards/181-182@184-185,p~w,*,*,1920,1080,1920,1080,43;rewards/184-185,Z~,*,*,0,0,1920,1080,37;rewards/183,n~,1e0f2e9d,*,1920,140;rewards/183,n~,d2defc75,*,100,48;rewards/183,N~,*,*,0,0,1920,1080;rewards/180,N~,*,*,0,0,1920,1080;rewards/181-182@184-185,p~w,*,*,0,0,1920,1080,43;checklist/103,n~,1e0f2e9d,*,1920,140,1920,1080,43;checklist/103@104-107,p~w!,1e0f2e9d,*,68,68,1920,1080,43;checklist/103@104-107,p~w!,1e0f2e9d,*,104,104,1920,1080,43;checklist/103,n~!,1e0f2e9d,*,0,0,1920,1080,43;checklist/103,n~!,9f45d92d,*,0,0,1920,1080,43;checklist/103,n~!,1cf69492,*,0,0,1920,1080,43;checklist/103,n~!,f2f836e6,*,0,0,1920,1080,43;checklist/103,n~!,c204a1ff,*,0,0,1920,1080,43;checklist/103,n~!,cb6e2f86,*,0,0,1920,1080,43;checklist/103,n~!,6a3f3464,*,0,0,1920,1080,43;checklist/103,n~!,92cffbe0,*,0,0,1920,1080,43;checklist/103,n~!,80788d8a,*,0,0,1920,1080,43;checklist/103,n~!,034edcfb,*,0,0,1920,1080,43;checklist/103,n~!,3327ecc7,*,0,0,1920,1080,43;checklist/103,n~!,2aa3888d,*,0,0,1920,1080,43;checklist/103,n~!,7d64d4cf,*,0,0,1920,1080,43;checklist/103,n~!,f27f5378,*,320,120,1920,1080,43;checklist/103,n~!,f27f5378,*,160,192,1920,1080,43;checklist/103,h~!,03508888,*,1920,1080,1920,1080,43,652,348;checklist/103,n~!,03508888,*,1920,1080,1920,1080,43;checklist/103,n~!,ea10076a,*,1,1,1920,1080,43;checklist/213,m~,2aa3888d,*,0,0,1920,1080,43;checklist/213,m~,7d64d4cf,*,0,0,1920,1080,43;checklist/213,m~,1e0f2e9d,*,540,540,1920,1080,43;checklist/213,m~,1e0f2e9d,*,584,584,1920,1080,43;checklist/213,m~,1e0f2e9d,*,292,292,1920,1080,43;checklist/213,m~,1e0f2e9d,*,240,240,1920,1080,43;checklist/213,m~,1e0f2e9d,*,400,400,1920,1080,43;checklist/213,m~,1e0f2e9d,*,128,128,1920,1080,43;checklist/213,m~,f27f5378,*,24,24,1920,1080,43;checklist/213,m~,f27f5378,*,8,8,1920,1080,43;checklist/213,m~,f27f5378,*,64,64,1920,1080,43;checklist/213,m~,1e0f2e9d,*,104,104,1920,1080,43;checklist/103,n~,10fa819f,*,1920,1080,1920,1080,43;checklist/103,h~,03508888,*,1920,1080,1920,1080,43,652,348;checklist/108,z~,03508888,*,1920,1080;checklist/108,z~,*,*,0,0,1920,1080,37;checklist/103,n~,ea10076a,*,1,1,1920,1080,43,1920,1080;checklist/103@104-107,p~w,*,*,0,0,1920,1080,43;6,m,1e0f2e9d,*,120,120,1920,1080;7,m,1e0f2e9d,*,68,68,1920,1080;6,m,1e0f2e9d,*,780,960,1920,1080;7,m,1e0f2e9d,*,780,960,1920,1080;6,m,1e0f2e9d,*,65535,65535,1920,1080;7,m,1e0f2e9d,*,65535,65535,1920,1080;modemenu/12,h~,10fa819f,*,1024,576,1024,1024,37;15,m,1e0f2e9d,*,280,40,1920,1080;15,m,1e0f2e9d,*,28,28,1920,1080;15,m,1e0f2e9d,*,240,36,1920,1080;15,m,1e0f2e9d,*,12,40,1920,1080;15,m,1e0f2e9d,*,16,40,1920,1080;15,m,1e0f2e9d,*,240,32,1920,1080;pause/189@192-193,p1,10fa819f,*,760,1080,1920,1080,43;pause/189@190-191,p,10fa819f,*,760,1080,1920,1080,43;pause/16,r,*,*,0,0,1920,1080,43;pause/3,r,*,*,0,0,1920,1080,43;18,M,9f45d92d,*,4096,4096,1920,1080;2,N,9f45d92d,*,4096,4096,1920,1080;17,m,f27f5378,*,1264,160,1920,1080;17,m,1e0f2e9d,*,36,40,1920,1080;17,m,a4597228,*,4096,4096,1920,1080;17,m,d1a69520,*,4096,4096,1920,1080;17,m,a4597228,*,128,128,1920,1080;17,m,7bc9b75a,*,128,128,1920,1080;18,m,f27f5378,*,200,96,1920,1080;21,m,10fa819f,*,150,150,1920,1080;results/22,m~1,1bcfaf82,*,0,0,1920,1080;results/212,m~4,1bcfaf82,*,0,0,1920,1080;results/67,m~,1bcfaf82,*,0,0,1920,1080;results/71,h~,03508888,*,1920,1080,1920,1080,43,600,96;results/71,z~,bdb2fb7d,*,20,60,1920,1080,37;results/22,m~,8b27138b,*,1920,1080,1920,1080,43;results/72,r~,*,*,0,0,1920,1080,43;results/73,r~,*,*,0,0,1920,1080,43;results/74,r~,*,*,0,0,1920,1080,43;results/75,r~,*,*,0,0,1920,1080,43;course/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;course/28,m~,f27f5378,a1364ff6,16,16,1920,1080,43;course/28,m~,f27f5378,a1364ff6,28,28,1920,1080,43;course/28,m~,f27f5378,a1364ff6,24,24,1920,1080,43;rules/23,m~,*,b299dd37,0,0,1920,1080,43;rules/28,m~,03508888,a1364ff6,0,0,1920,1080,43,1,1;rules/28,m~,1cd803ee,a1364ff6,0,0,1920,1080,43;rules/28,m~,f27f5378,a1364ff6,16,16,1920,1080,43;rules/28,m~,f27f5378,a1364ff6,28,28,1920,1080,43;rules/28,m~,f27f5378,a1364ff6,24,24,1920,1080,43;zlboard/23,m~,*,b299dd37,0,0,1920,1080,43;zlboard/20,m~,10fa819f,*,1460,900,1920,1080,43;zlboard<course/28,m~,03508888,a1364ff6,0,0,1920,1080,43,1,1;zlboard<course/28,m~,1cd803ee,a1364ff6,0,0,1920,1080,43;zlboard<course/28,m~,f27f5378,a1364ff6,16,16,1920,1080,43;zlboard<course/28,m~,f27f5378,a1364ff6,28,28,1920,1080,43;zlboard<course/28,m~,f27f5378,a1364ff6,24,24,1920,1080,43;course/29,m,*,0264d363,0,0,1920,1080,43;course/29,m,1cf69492,a1364ff6,0,0,1920,1080,43;course/29,m,9f45d92d,a1364ff6,0,0,1920,1080,43;course/29,m,1e0f2e9d,a1364ff6,100,100,1920,1080,43;course/28,m,*,a1364ff6,0,0,1920,1080,43;course/30,z~^,9f45d92d,a1364ff6,0,0,1920,1080,43;course/30,z~^,1cf69492,a1364ff6,0,0,1920,1080,43;course/30,z~^,f27f5378,a1364ff6,600,320,1920,1080,43;course/31,n~,1e0f2e9d,a1364ff6,120,68,1920,1080,43;course/31,n~,1e0f2e9d,a1364ff6,1920,1080,1920,1080,43;course/31,z~,1e0f2e9d,a1364ff6,0,0,1920,1080,43;course/23,m~,*,b299dd37,0,0,1920,1080,43;picker/24,m~,1bcfaf82,*,0,0,1920,1080,43;picker/24,m~,*,b299dd37,544,312,1920,1080,43;picker/41-47,z~,*,*,0,0,1920,1080,43;cpu/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;cpu/80,h~,1e0f2e9d,*,908,1080,1920,1080,43;cpu/132-133,z~,*,*,0,0,1920,1080,37;cpu/80@81,p~,*,*,0,0,1920,1080,43;trlobby/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;trlobby/82-84@85-86,p~,*,*,0,0,1920,1080,43;lobby/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;lobby/128-129@130-131,p,*,a1364ff6,0,0,1920,1080,43;lobby/128-129@130-131,p,*,0264d363,0,0,1920,1080,43;lobby/26,m,*,b299dd37,0,0,1920,1080,43;ready/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;ready/32,n~,03508888,*,1920,1080,1920,1080,43,600,96;ready/32,n~,*,3daeb6ec;ready/32-37,p~,03508888,*,0,0,1920,1080,43;ready/32-37@40,p~,*,*,0,0,1920,1080,43;solo/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;solo/87,n~,*,3daeb6ec;solo/87-94,p~,03508888,*,0,0,1920,1080,43;solo/87-94@40,p~,*,*,0,0,1920,1080,43;trready/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;trready/96,n~,*,3daeb6ec;trready/96-100,p~,03508888,*,0,0,1920,1080,43;trready/96-100@40,p~,*,*,0,0,1920,1080,43;stadium/214,m~#,1e0f2e9d,*,1,1,1920,1080,43;stadium/95@101,p~,*,b299dd37,0,0,1920,1080,43;savecard/50,n~,*,3daeb6ec,0,0,1920,1080,43;savecard/50,n~,1e0f2e9d,*,1920,1080,1920,1080,43;savecard/50-53,p~,*,*,0,0,1920,1080,43;ngcard/216,n~,*,3daeb6ec,0,0,1920,1080,43;ngcard/216,n~,1e0f2e9d,*,1920,1080,1920,1080,43;ngcard/216-217,p~,*,*,0,0,1920,1080,43;slots/54,n~,*,3daeb6ec,0,0,1920,1080,43;slots/54,n~,1e0f2e9d,*,1920,1080,1920,1080,43;slots/54-55,p~,*,*,0,0,1920,1080,43;
+# DM_BOT_SCENE: only in a ride (the scene name at main + 0x91c0640 -> +0x20 -> +0x40, Kirby Air Riders 1.3.3): the menus' art shares shaders with the HUD
+DM_BOT_SCENE=91c0640,20,40:InGameScene
+# 12-23 the user:  (groups 2 and 3: no rules any more), 
+#: the map and the speedometer under the timer's plate; the dark square behind the map (ea10076a 240x240; City Trial's: 03508888 with a 1x1 texture in the map's place) left out; 187: that shader's full screen plates stay above
+DM_BOT_G187=400,200,1200,700:400,200,1200,700
+# 12-23 the user: : 0 the map's frame (240 high round
+# 146,136) and as much beside it as the lower screen is wide, its mask open, laid under the timer and the tracker; 188 City Trial's arrow, half its size
+DM_BOT_UNDER=0
+# City Trial: what lies about in the world on the map (gfx_vk_items.inc): the nine patches with the game's own icons
+DM_BOT_ITEMS=8adfd50,5880,-3ff0,38,40
+DM_BOT_ITEMS_M=89879f8,fc60,3670,5a0,38,40,c910
+DM_BOT_ITEMS_MAP=0350888846b660d6,316,356
+DM_BOT_ITEMS_KINDS=200:f87980ed@108x92|r0:06f94cf8@64x64|r1:e5887c35@64x64|r2:d4b1dc08@64x64|r3:f512144e@64x64|r4:984c0a5f@64x64|r5:f4c5e901@64x64|r6:03a38f97@64x64|r7:0f975574@64x64|r8:2636075a@64x64|r10:3d433531@64x64|r11:69449448@64x64|r12:cee7688f@64x64|r14:515e449f@64x64|r16:66d323c9@64x64|r18:ec3366c2@64x64|r19:a9fbf072@64x64|129-131:54bca656@128x128%c3ebc8*|141-143:54bca656@128x128%c3ebc8*|132-134:57aa73c2@128x128%e1ebff*|144-146:57aa73c2@128x128%e1ebff*|135-137:7a99f0bc@128x128%f5ebb4*|147-149:7a99f0bc@128x128%f5ebb4*|138-140:e45ca9f9@128x128%ffd2b4*|150-152:e45ca9f9@128x128%ffd2b4*|m0:b099db9c@128x128%fff0c8|m1:59358ba8@128x128%faffaa|m2:08ba96dd@128x128%d2ebfa|m3:3b3ad119@128x128%c4a1c5|m4:d8937ae5@128x128%ffd7eb|m5:d04b26dc@128x128%e6e6e6|m6:76318691@128x128%e6e6e6|m7:12621909@128x128%d7d2b9|m8:ebcd98a9@128x128%e6e6e6|m9:c6668d44@128x128%e6f5aa|m10:af43cdfa@128x128%f5d2d2|m11:f0031139@128x128%b9cdc8|m12:1637cefd@128x128%f5d2d2|m13:90242eb8@128x128%c5c4be|m14:09585c49@128x128%b9ebd2|m15:44209f73@128x128%ffd6ff|m16:ee5a536c@128x128%e6e6e6|m17:aa0122a5@128x128%cec8ff|m18:16aa328e@128x128%b8eae5|m19:47cd1d71@128x128%c3c8af|m20:7f0dcab9@128x128%e6e6e6|m21:77a95c6e@128x128%e6e6e6|m22:cf23b0ae@128x128%ffdcb4|m23:f7bda9f3@128x128%ffdcb4|0:8fa4f94c@72x72|1:b30739c9@72x72|2:35c097e1@72x72|3:af379452@72x72|4:996557a7@72x72|7:9c51bf52@256x256#|8:4303be64@256x256#|9:3d7667b1@256x256#|10:02bd6323@256x256#|11:25b9c48c@256x256#|12:7c19727f@256x256#|13:c95c5f5b@256x256#|14:4c0eaf90@256x256#|15:7a51c19b@256x256#|16:ae27afa3@256x256#|17:fa7390f9@256x256#|18:93a7f574@256x256#|19:9192f584@256x256#|20:43514a37@256x256#|21:336d4c44@256x256#|22:be0cbc9f@256x256#|23:992ed298@256x256#|25:5f1191e7@256x256|26:38965229@256x256|27:702f4428@256x256|28:755f8a9d@256x256|29:c5349158@256x256|30:4bcaaa73@256x256|31:f2b7b968@256x256|32:418e893b@256x256|33:e74f1eef@256x256|34:be0eb650@256x256|35:2c7861cc@256x256|36:385e0fc0@256x256|37:b43eb3ed@256x256|38:ed623891@256x256|39:8ae35e5a@256x256|40:72241a42@256x256|41:ca0fd596@256x256|42:a6a5ec28@256x256|43:2c2b56c7@256x256|44:9b66b1bb@256x256|45:729edb29@256x256|46:b046a658@256x256|47:2b7231ae@256x256|48:e75cd05f@256x256|49:3b3a8616@256x256|50:c366ec6e@256x256|51:1b568fdb@256x256|52:f9c7b18b@256x256|53:e9f8f3e1@256x256|54:8531bbd2@256x256|55:7e22b2c0@256x256|61:e88edfbb@256x256|62:4f11bcab@256x256|63:bb7cb9c7@256x256|64:4deae7b5@256x256|65:fac13495@256x256|66:ade31e4a@256x256|67:e3abcb01@256x256|68:4158c533@256x256|69:e783a4a7@256x256|71:7b35e1c6@256x256|72:21e77f6f@256x256|73:3ae637d4@256x256|74:f0c516e7@256x256|75:c1b9517c@256x256|76:3e42768a@256x256|78:537bf3ca@256x256|81:3c084c8c@256x256|82:01488994@256x256|87:2d0077ec@256x256|88:98454821@256x256|89:133167d6@256x256|90:2f7c10dd@256x256|93:18791106@256x256|110:282d5ab2@256x256|111:2b62cee4@256x256|112:19b8337f@256x256|113:26c179ad@256x256|114:6584182c@256x256|115:53277bce@256x256|116:46a32eb0@256x256|117:9bc73236@256x256|118:ca33926b@256x256|119:c626672c@256x256|120:10f69d83@256x256|121:f4061342@256x256|122:5bf6b3cf@256x256|123:36f9ed7d@256x256|124:21250b5e@256x256|125:73801928@256x256|126:c0926032@256x256|128:5206a4ef@256x256|80:ff96a688@256x256
+DM_BOT_ITEMS_UV=0.0006962727,4.978914e-06,0.5050074,-7.525883e-06,0.0006132765,0.603141
+DM_BOT_ITEMS_SIZE=46,54
+DM_BOT_ITEMS_ARROW=188,0.4
+DM_BOT_ITEMS_CATS=patches/9/11/23:7-24|boxes:0-5|items/37/119/113:25-38,61-128|copy/45/40/41:39-60|m/0/8/12:m|legend/129/132/138:129-152=160|riders:r|foes:200=300|e:
+DM_BOT_ITEMS_R=89ba7c0,7d00,520,38
+DM_BOT_ITEMS_LEVEL=15,15
+DM_BOT_ITEMS_F=88f3068,38,201,40,b0
+# 12-23 (evening) the user: : the arena itself from above (gfx_vk_items.inc)
+DM_BOT_PLAN=rtcount|rtchal:0,0,330,400,-60
+DM_BOT_PLAN_LOOK=10,0
+DM_BOT_PLAN_ZOOM=2
+DM_BOT_PLAN_MOVE=64:870,10,350,110|169:332,-18,576,166.4|4:72,130,283,553
+DM_BOT_PLAN_AREA=402,122:0,0,560|-2221,-2217:0,0,0|-64,1189:0,0,0|410,-18:0,0,0|0,-168:0,-168,830,900
+DM_BOT_MASK_OPEN=0:146,136|188:146,136
+DM_BOT_MASK_FIRST=1b6125d4
+DM_BOT_G188=8.22,16,275.56,240:0,0,1240,1080
+DM_BOT_G0=8.22,16,275.56,240:0,0,1240,1080
+DM_BOT_G1=1530,680,330,360:205,122,871,950
+# 12-13 the user: the place , and its top  (the number pops up past the old box's top, y 790):
+# 60 more rows above it, the same scale (1.136), at the top left; the progress bar (G4) moved down under it
+# 12-13 (later) the user: , , 
+#: the place at the bottom left again, the tracker 1.35x (its top higher, clear of the place), the timer (G15) at the top middle
+DM_BOT_G4=62,330,223,435:0,130,283,553
+DM_BOT_G5=1805,0,60,720:1180,190,55,660
+# 12-13 the user: : its plate (x 821..1099, y 47..89 of the top screen; 1e0f2e9d's 280x40 plate, 28x28 clock, 240x36 / 240x32
+# digit sheets, 12x40 colon, 16x40 point) moved below, 1.6x, centred above the gesture bar; on only in a ride (keyed by the speedometer)
+DM_BOT_G15=810,36,300,64:380,14,480,102
+# 12-13 the user: : all of it below, the game alone above. 16 the panel (its left 640 columns)
+# at the top left, 0.85x; 17 the challenges box across the bottom at its size (its two columns of challenges run 1210 wide); 18 Photo Mode top right. Group 16 the
+# HUD target's draws only (vk43): the button icons are drawn into a 1920x1080 mask target (vk37) first, which must stay where it is; 17 and 18 keyed by the panel (their draws come after the pause screen's end marker; the panel's own glyphs are the screen rule's, listed first)
+# 12-23 the user: 
+#: 191 the panel's banner (rider, machine, Pause) 1.2x above; 190 the course's name under it; below edge to edge: 189 the panel's own plain part as the ground, 16 the
+# buttons 1.35x, 3 the three pages' icons with their names, 17 the challenges, 18 Photo Mode
+DM_BOT_G191=0,0,640,300:0,0,768,360
+DM_BOT_G189=0,400,640,380:0,0,1240,1080
+DM_BOT_G190=0,776,640,72:0,360,768,86
+# (192, 193: the road's pause, four buttons and four icons (p8: DM_BOT_COUNT's eight): the banner at its size, clear of the stats)
+DM_BOT_G192=0,776,640,72:0,300,640,72
+DM_BOT_G193=0,0,640,300:0,0,640,300
+DM_BOT_G16=0,255,640,535:223,96,787,658
+DM_BOT_G3=40,888,570,152:335,764,570,152
+DM_BOT_TAP12=pause:y,60
+DM_BOT_G17=650,890,1240,150:0,920,1240,150
+DM_BOT_KEY17=10fa819f,760,1080
+DM_BOT_G18=1550,0,370,92:870,0,370,92
+DM_BOT_KEY18=f27f5378,200,96
+# (12-13: the special's speed lines not found yet: fs 7483b9b0, fd56cd26, 2aa3888d and d229f36f, tried as them, are the sky's faint rainbow arcs, which
+# showed below as bold pink arcs over the map)
+# 12-13 the user: : the riders' faces (fs 10fa819f 150x150, boxes from x 630, y 115, in a row
+# to the right) moved below, right of the timer, under the lap counter (clear of its swoosh)
+DM_BOT_G21=600,100,360,130:870,175,360,130
+DM_BOT_KEY21=1bcfaf8276b38032,460,540
+# 12-13 the user: : the ranking list (the right column's draws of vertex shader
+# b299dd37: its six rows, each a ready picture 1bcfaf82 824x156, and the Details plate 700x104; the glyph sheets b436c256, cb6e2f86, f2f836e6 are
+# Player 1's name and time, which stay above) below, centred, 1.2x; the placing, Kirby and the buttons stay above
+# 12-23 (evening): with 8 riders the list scrolls behind a mask (its rows 8b27138b, looked up by position: the mask bdb2fb7d drawn over everything, 71); the whole list, larger, on the left; beside it Next (72),
+# Repeat (73), Watch Replay (74), with touch, and the medals won (75)
+DM_BOT_G22=1262,50,612,925:16,12,692,1046
+# up to six riders (1bcfaf82, no scrolling), their rows starting further left
+DM_BOT_G67=1174,50,746,925:2,80,746,925
+DM_BOT_G71=1400,350,300,400:0,0,1920,1080
+DM_BOT_G72=1555,985,365,95:722,930,510,132.7
+DM_BOT_G73=1240,985,320,95:754,784,447,132.7
+DM_BOT_G74=965,1010,285,60:768,690,398,84
+DM_BOT_G75=15,1000,360,75:728,24,504,105
+DM_BOT_TAPZ39=results:712,924,528,150:a
+DM_BOT_TAPZ40=results:740,776,500,146:left.a
+DM_BOT_TAPZ41=results:740,670,500,104:y
+# 12-13 the user: :
+# course select's grid (its row plates 1bcfaf82 1239x593 and 1243x192, the tiles 8ebfaa3e 228x268 and 228x152, their frames and the red cursor f4ceda39
+# 12x12, all of vertex shader b299dd37) below, filling the width; the flyover, the course's name and Rules stay above. Picked with the pad: the game's menus read no touch
+# 12-14 the user: : the grids' areas taller (their
+# tiles only are taken: the ZL tip below is left out): a row more of courses (G23, to 1000) and of riders / machines (G24, to 1060) fits
+DM_BOT_G23=10,140,1320,860:10,130,1220,795
+# and the rider and machine lists (picker: A on the rider or machine panel): the grid (plate 1bcfaf82 1248x1278, the tiles' four layers 544x312, the ? tile
+# 1bcfaf82 310x188) below, 1.15x; the big portrait, its blurb and stats stay above
+DM_BOT_G24=0,20,960,1040:121,0,997,1080
+# 12-13 the user: : the TAKE OFF! lobby's
+# options below (its screen's start marker >f27f5378,16,16, the Player 1 card's first piece: the riders' CPU tags drawn before it stay above, over their riders).
+# Group 25, the UI shaders' draws: Rules / Laps, CPU Group Settings, the Player 1 card, the challenge line, at 0.74 across the top; group 26 the TAKE OFF! strip at the bottom
+DM_BOT_G25=0,0,1680,1080:0,0,1240,797
+DM_BOT_G26=700,560,1220,520:0,552,1240,528
+# 12-13 the user: : rider select's whole menu layer (the rider and machine panels, Ready / Test Ride, the stats, Rules,
+# the join and name buttons; held: all of the frame's HUD draws) below, its shape kept; the rider on its machine (the 3D scene) alone above
+# 12-13 the user, rider select: 
+#: the HUD cut in pieces below (rule p: 32 Rules, 33 join, 34 rider and machine, 35 Ready, 36 the three icons, 37 the ZL line), the stats
+# above on the left (40)
+# 12-13 the user: 
+#: the left side as it is, uncut (G32: the Rules pill, rider, machine, the ZL tip, their highlights whole);
+# the right side's pieces moved left as they are: JOIN (G33), Ready and Test Ride (G35, 40 up), the icons and their label (G36, 100 up: clear of the tip's line)
+# 12-13 the user: : the left side a little smaller (0.92), flush with the top (12-14 the user: : the course picture runs off the top edge), Ready's piece from further left and 0.89 (its highlighted arrow ran 40 px off the right edge; 12-14 : its top-left corner was cut, the piece now from 1300,560)
+DM_BOT_G32=0,0,1240,1080:0,48,1042,907
+DM_BOT_G33=1240,0,680,230:560,40,680,230
+DM_BOT_G35=1300,632,620,283:688,641,552,252
+DM_BOT_G37=1300,600,200,32:688,613,178,28
+DM_BOT_G36=1480,915,440,165:800,855,440,165
+DM_BOT_G40=1500,235,345,395:60,180,449,514
+# solo (12-22): 87 Rules and 90 JOIN across the top, 88 / 89 the rider (cut in two under the Rules pill, one scale), 91 / 92 Ready and Test Ride at the right,
+# 93 the icons at the left, 94 the ZL tip along the bottom; the stats above as 40
+DM_BOT_G87=425,0,575,100:5,0,661,115
+DM_BOT_G88=60,0,365,100:66,72,401.5,110
+DM_BOT_G89=0,100,960,620:0,182,1056,682
+DM_BOT_G90=1480,0,440,80:724,8,506,92
+DM_BOT_G91=1300,632,600,283:665,731,570,269
+DM_BOT_G92=1300,600,200,32:665,701,190,30
+DM_BOT_G93=1480,915,440,165:0,858,440,165
+DM_BOT_G94=0,1000,1240,80:0,1000,1240,80
+# trready (12-22): 96 Rules, rider and machine, 97 the ZL tip (one scale with 96), 98 Ready, 99 the four icons, 100 JOIN
+DM_BOT_G96=0,0,1240,940:0,40,1141,865
+DM_BOT_G97=0,940,1125,140:0,905,1035,129
+DM_BOT_G98=1320,650,540,265:800,514,432,212
+DM_BOT_G99=1125,930,760,150:548,862,684,135
+DM_BOT_G100=1240,0,680,230:560,40,680,230
+DM_BOT_TAPZ28=trready:800,560,430,95:plus
+DM_BOT_TAPZ29=trready:800,656,430,60:y
+DM_BOT_TAPZ30=trready:0,955,500,90:zl
+DM_BOT_TAPZ31=trready:0,130,800,400:up.up.down.a
+DM_BOT_TAPZ32=trready:60,540,480,380:up.up.down.down.a
+DM_BOT_TAPZ33=ready:360,50,290,75:up.up.up.up.a
+DM_BOT_TAPZ34=trready:390,50,330,75:up.up.up.up.a
+# stadium (12-22): 95 the grid, 101 what is right of it, left where it is
+# stload: the riders below, their strip in two halves one over the other (118, 119), above the picture, its name and goal (120)
+# (12-23, the user: : the strip floated on the blur) eight riders in rows of three (194-196), six in rows of two (197-199): the screen filled
+DM_BOT_G194=0,888,720,192:0,28,1240,331
+DM_BOT_G195=720,888,720,192:0,374.5,1240,331
+DM_BOT_G196=1440,888,480,192:206.7,721,826.7,331
+DM_BOT_G197=0,888,640,192:0,8,1240,350
+DM_BOT_G198=640,888,640,192:0,365,1240,350
+DM_BOT_G199=1280,888,640,192:0,722,1240,350
+# (12-23: a card is never wider than 321, fewer than six stand in the middle of the strip: read off City Trial with five. Five: two, two and one; four: two and two; three: two and one)
+DM_BOT_G205=156,888,642,192:0,8,1240,350
+DM_BOT_G206=798,888,642,192:0,365,1240,350
+DM_BOT_G207=1440,888,322,192:326,722,588,350
+DM_BOT_G118=318,888,642,192:0,161,1240,371
+DM_BOT_G119=960,888,642,192:0,548,1240,371
+DM_BOT_G120=0,0,1920,886:0,0,1920,886
+# an odd number of them: cut between two, the shorter half in the middle (134-139: 3, 5, 7 riders)
+DM_BOT_COUNT=stload:38ece963,0,0|results:8b27138b,0,0|results:1bcfaf82,824,156|pause:f27f5378,256,112|ea10076a,1,1
+DM_BOT_G134=478,888,642,192:0,161,1240,371
+DM_BOT_G135=1120,888,322,192:310,548,620,371
+DM_BOT_G136=639,888,642,192:0,354,1240,371
+DM_BOT_G138=0,888,1097.1,192:0,315,1240,217
+DM_BOT_G139=1097.1,888,822.9,192:155,548,930,217
+# (the picture ends at 1010, under the riders: over the whole screen, 127)
+DM_BOT_G127=64,0,1792,1008:0,0,1920,1080
+# ctlobby: Rules (121), the CPU riders and their settings (122), Ready (123), the ZL tip (124) below; above Player 1, in the middle and 1.2x (125; its mask with it, the CPU riders' where they are: 126)
+DM_BOT_G121=0,0,1240,95:0,0,1240,95
+DM_BOT_G122=960,130,910,850:188,88,864,807
+DM_BOT_G123=1600,990,320,90:852,903,388,109
+DM_BOT_G124=0,990,1600,90:0,1012,1209,68
+DM_BOT_G125=70,225,835,690:459,126,1002,828
+DM_BOT_G126=960,0,960,1080:960,0,960,1080
+DM_BOT_TAPZ35=ctlobby:200,88,840,120:x
+DM_BOT_TAPZ36=ctlobby:852,895,388,120:plus
+# ctcpu: its title (38) and the settings (39) below, above the CPU riders (102)
+DM_BOT_G38=430,95,1110,150:65,6,1110,150
+DM_BOT_G39=60,250,800,750:140,165,960,900
+DM_BOT_G102=966,254,900,724:375,69,1170,941
+# Air Ride's lobby: 128 Rules and CPU Group Settings, 129 the ZL tip below; above, the riders' tags over their riders (130) and the course's picture (131)
+DM_BOT_G128=460,0,1200,95:20,20,1200,95
+DM_BOT_G129=0,1000,1000,80:20,135,1000,80
+DM_BOT_G130=0,95,1920,900:0,95,1920,900
+DM_BOT_G131=0,0,455,95:0,0,455,95
+DM_BOT_G95=0,90,1280,860:0,100,1240,833
+DM_BOT_G101=1285,0,635,1080:1285,0,635,1080
+DM_BOT_TAP5=stadium:r,60
+DM_BOT_TAP6=checklist:k,50,k,110,78
+# checklist (12-22): 103 the grid, below; above what is around it where it is (104 the tabs, 105 the task, 106 left of the grid), 107 the reward (moved, its picture was lost: its mask is looked up by position)
+DM_BOT_G103=178,155,1064,728:10,120,1220,835
+# (12-24, the user: ) 213 the grid's scale over the whole lower screen: a square's golden burst and the grid as it shakes, not cut at its edge;
+# rules with ! while GOT IT! is up (DM_BOT_POP): its pieces stay above, whole, from its first frame
+# 12-24 the user: : a fade to or from black (a flat draw over the whole picture) drawn once over all of the lower screen
+# (group 214, rules with #) and above as it is; piece by piece it darkened boxes only
+# Not on the race cards (rcload, stload): their white and black sheets behind the tiles are no fades, the lower screen flashed white and black
+DM_BOT_G214=0,0,1920,1080:0,0,1240,1080
+DM_BOT_G213=169.279,50.377,1081.443,941.605:0,0,1240,1080
+# while the Checklist and its Rewards List slide past each other the last whole pictures stay on both screens, then go over into the new page: each page's own piece and its left edge at rest (the grid; the list's scroll bar)
+DM_BOT_ARRIVE=rtload:ready|solo|trready|course|lobby|trlobby
+DM_BOT_STILL=checklist:10fa819f,1020,680:200|rewards:d51a8e86,1,1:1846
+DM_BOT_POP=checklist:6a3f3464,940,936
+DM_BOT_G104=0,0,1920,150:0,0,1920,150
+DM_BOT_G105=0,895,1920,185:0,895,1920,185
+DM_BOT_G106=0,150,176,745:0,150,176,745
+DM_BOT_G107=1246,150,674,745:1246,150,674,745
+# 12-23 the user: : the small
+# picture stays (108); over the paper only a wash of its colours
+DM_BOT_PICKED3=checklist:ea10076a,320,180:03508888,444,248:0,150,1920,745:55:10fa819f,1920,1080:blur
+# before that: the task's picture (12-22, the user: ): where it is (108), and 6x over the paper in tiles (109-117) around the reward card, the Rewards List button and the checkmark (the game draws it after them); its mask the same
+DM_BOT_G108=0,0,1920,1080:0,0,1920,1080
+DM_BOT_TAPZ20=solo:740,700,500,180:plus
+DM_BOT_TAPZ21=solo:780,885,300,80:y
+DM_BOT_TAPZ22=solo:0,1015,860,65:zl
+DM_BOT_TAPZ23=solo:60,120,700,640:up.up.down.a
+DM_BOT_TAPZ24=solo:10,0,650,105:up.up.up.a
+DM_BOT_TAPZ25=solo:150,915,110,90:up.up.up.down.down.a
+DM_BOT_TAPZ26=solo:30,915,110,90:up.up.up.down.down.left.a
+DM_BOT_TAPZ27=solo:265,915,110,90:up.up.up.down.down.right.a
+# 12-13 the user, the rider and machine lists: 
+#: above, in pieces (rule z a-b): 41 the stats on the left, 42 the portrait and name larger, 43 the description,
+# 44 Random, 46 the ability, 47 the colours (the band under the portrait). 12-14 the user: : the ability's box stays at its own place whatever the mapping: the ability left where it is (46 1:1), the description beside it on the left (its bar not reached). DM_BOT_SNAP: 
+#: the scene's backdrop as it stands before the model is drawn, copied below
+DM_BOT_G41=1614,600,286,400:50,120,458,640
+DM_BOT_G42=860,0,1060,595:595,0,1325,744
+DM_BOT_G43=955,598,657,182:318,790,657,182
+DM_BOT_G44=30,995,190,70:30,985,247,91
+DM_BOT_G46=1000,795,612,165:1000,795,612,165
+DM_BOT_G47=960,965,660,95:960,965,660,95
+# 12-22 CPU Group Settings (the lobby, X): the settings list below with touch (tap a row to move there, its value part to step it), the CPU cards alone above, 1.3x;
+# the list's own backing panel (1e0f2e9d 908x1080) left out: a cut edge otherwise
+DM_BOT_G80=40,95,820,905:144,15,951,1050
+# (the riders' and machines' pictures' masks: moved with them 132, the rest where they are 133)
+DM_BOT_G132=920,134,960,812:336,12,1248,1056
+DM_BOT_G133=0,0,920,1080:0,0,920,1080
+DM_BOT_G81=920,134,960,812:336,12,1248,1056
+# 12-22 Top Ride's lobby: 82 Rules / Laps and CPU Group Settings, 83 Ready (2.2x), 84 the ZL tip below; above: 85 the riders' tags over their riders, 86 the course's picture
+DM_BOT_G82=460,0,1200,95:20,30,1200,95
+DM_BOT_G83=1590,985,330,95:257,440,726,209
+DM_BOT_G84=0,1000,200,80:20,980,200,80
+DM_BOT_G85=0,100,1920,885:0,100,1920,885
+DM_BOT_G86=0,0,455,100:0,0,455,100
+DM_BOT_TAPZ16=trlobby:750,20,480,115:x
+DM_BOT_TAPZ17=trlobby:257,440,726,209:plus
+DM_BOT_TAPZ18=lobby:740,10,490,115:x
+DM_BOT_TAPZ19=lobby:0,700,1240,340:plus
+DM_BOT_TAPZ0=ready:700,585,540,200:plus
+DM_BOT_TAPZ1=ready:770,790,320,60:y
+DM_BOT_TAPZ2=ready:0,885,748,75:zl
+DM_BOT_TAPZ3=ready:0,130,740,360:up.up.down.a
+DM_BOT_TAPZ4=ready:100,510,580,360:up.up.down.down.a
+# 12-14 (the user 12-13: Road Trip's ; 12-14: 
+#): Save Select wholly below, the backdrop alone above. The save's card at 0.685: 50 its header, 51 the route box with Start, 52 the Save
+# Select tag, 53 the person / trash buttons; the list (54, room for five slots) at 0.95 under the tag (55). Taps: Start; a slot from the top of the list
+DM_BOT_G50=170,102,1590,188:75,225,1089,129
+DM_BOT_G51=60,290,1810,691:0,354,1240,473
+DM_BOT_G52=0,0,460,90:0,0,460,90
+DM_BOT_G53=1760,30,160,290:1128,8,110,199
+DM_BOT_G54=470,30,980,1040:155,90,931,990
+DM_BOT_G55=0,0,460,90:0,0,460,90
+# 12-24 the user (): New Game +'s card (ngcard: the save's card with a question's two buttons) is another size, with
+# No / Yes under it: whole and across the screen (216), its tag (217). Continue's card keeps 50-53
+DM_BOT_G216=205,88,1510,987:0,146,1240,810.5
+DM_BOT_G217=0,0,460,83:0,0,460,83
+DM_BOT_TAPZ52=ngcard:285,835,320,100:left.a
+DM_BOT_TAPZ53=ngcard:640,835,320,100:right.a
+# 12-14 the user: Road Trip 
+#: on the road and the challenge pick the stage track (bottom left; the HUD's own shaders only, 12-14: a
+# white flash between screens was cut in pieces, ) below, top centre, 1.2x (48); all else
+# above as the game draws it (38, 39); on the victory screen only the level and stats panel (its draws by texture; its text, panel and level, shaders 9f45d92d, f27f5378, 1e0f2e9d, ea10076a, cut by its rectangle: 61-63 the rest of them above) below, 2x
+# under the track's place (60), the VICTORY art left above; its lower picture held on the road and the challenge pick (DM_BOT_HUDKEEP), so the stats stay up between rounds
+# 12-24 the user: 
+# (cinema/48, cinema/5, 12-24: the arrival at a rest area too, the track and the health bar were back above for its first seconds)
+DM_BOT_G48=0,945,690,135:0,0,900,184
+# (12-14, the user: 
+#): the road's coin pop-up (49, by its region), its special bar (27); its HP gauge
+# as the race has it (5)
+DM_BOT_G27=1580,930,340,130:900,940,330,126
+DM_BOT_G49=1300,0,620,150:888,20,350,84.7
+DM_BOT_G76=0,0,1500,945:0,0,1500,945
+DM_BOT_G77=1500,200,420,745:1500,200,420,745
+DM_BOT_G78=660,945,1260,135:660,945,1260,135
+# 12-23 the user: the counts were :
+# the count's own pieces (its bar ea10076a, its figures) whole, measured, in the middle below (DM_BOT_FIT); notices up there stay whole above; a target's distance (532x72, its arrow) stays with its target
+DM_BOT_FIT=64:4|68:6
+DM_BOT_G64=1240,0,680,150:150,340,940,400
+DM_BOT_G65=780,16,360,104:332,-18,576,166.4
+DM_BOT_G66=1800,300,70,420:1135,240,100,600
+DM_BOT_G56=1090,970,830,110:0,912,1240,164
+DM_BOT_G57=0,0,1920,970:0,0,1920,970
+DM_BOT_G58=0,970,1090,110:0,970,1090,110
+DM_BOT_G59=1470,970,450,110:370,938,500,122
+DM_BOT_G60=1420,140,430,460:190,8,860,920
+DM_BOT_G61=0,0,1920,140:0,0,1920,140
+DM_BOT_G62=0,140,1420,940:0,140,1420,940
+DM_BOT_G63=1430,696,490,274:1430,696,490,274
+# 12-23 (as the user asked of DEFEATED, no box just floating): Next, the level, then the stats edge to edge: their icons and numbers as they are, their bars wider, the HP gauge whole beside them
+DM_BOT_G171=1464,969,448,110:280,922,644,158
+DM_BOT_G172=1380,90,540,164:332,-27.2,648,196.8
+DM_BOT_G173=1470,254,112,340:16,170,241,732
+DM_BOT_G174=1583,254,205,340:268,170,842,732
+DM_BOT_G175=1836,436,32,216:1122,170,108,732
+# (12-24 the user: : aa56dd30 and 2aa3888d are the
+# burst's two draws, 117 goes with the level (172's size), 137 with the stats' icons (173's). 116: the level's and the stats' pieces come sliding in from the right of where they rest;
+# the burst is drawn before the screen's signature: m~; 212x212, 56x56: the raised stat's own burst; 172 has room for the level's jump, 1.5 times its size)
+DM_BOT_G116=1583,100,520,500:0,0,10,10
+DM_BOT_G117=1340,30,580,400:284,-99.2,696,480
+DM_BOT_G137=1340,100,340,640:-263.6,-161.6,731.3,1377.9
+# 12-24 the user: : no pause is
+# pressed for the stats any more (DM_BOT_PEEK is gone); the victory's own, held on the road, the challenge's loading card and a failure, only their rectangle; a shop or a rest stop raises a
+# stat, so they are let go there until the next victory (never an old number); while none are held the stage track fills the road's middle (DM_BOT_ALONE)
+DM_BOT_HUDKEEP=rtvictory:rtroad|rtmsel|rtfail|rtload:0,170,1116,736
+DM_BOT_HUDKEEP_CLEAN=aa56dd30|2aa3888d
+DM_BOT_HUDKEEP_CLEAR=title|modemenu|zlmain|lobby|rtshop|rtpick
+DM_BOT_ALONE=rtroad|rtload:48:0,400,1180,230.8
+# (12-24, the user: ) the track stays below while the game slides it away
+DM_BOT_TRACK=rtroad|rtload:48:1e0f2e9d,512,32:128
+DM_BOT_TRACK_LATER=rtfail
+# 12-24 the user: 
+DM_BOT_OUTLINE=rtvictory:0,165,1116,745:4;rtpick:0,690,1240,390:5
+# Road Trip's pause (keyed by its stats panel): the stats' names and the coins stay with their icons above; City Trial's too (its panel 80x80, the numbers)
+DM_BOT_G2=640,0,1280,870:640,0,1280,870
+DM_BOT_KEY2=f27f5378,256,112|f27f5378,80,80
+# 12-14 the user on TIME UP (the panel flashed below as the race ended): not drawn from a challenge's screens until the loading or a failure
+DM_BOT_HUDKEEP_GAP=tride|rtmap|rtcount|rtchal|rtup|rtvictory:rtload|rtfail
+# 12-14: the victory's pieces were moved below while still flying in (half drawn): they wait 30 lower frames, the colour wash under them as it is
+DM_BOT_PIECES_IN=rtvictory:30:0
+DM_BOT_TAPZ13=rtvictory:0,0,1240,1080:a
+# (12-23: Retry was right.a, and right wraps: with Retry picked, as it is at first, that started the whole run over; now by the yellow button, one press to the other)
+DM_BOT_TAP8=rtfail:y,150,s
+DM_BOT_ART22=rewards:picture,980,150,260,400,100,8
+# (12-14, the user: ): Next below the stats (59), the
+# panel (60) with its level (12-14, the user: ), 2x; the held copy only its top 935 rows (not Next)
+DM_BOT_TAPZ5=savecard:790,690,360,140:plus
+# 12-14 the user: : the title's logo (1200x312) kept above on Save Select
+DM_BOT_KEEP=rttitle:1e0f2e9d,1200,312:slots|savecard|ngcard:8:361,149,1200,312
+DM_BOT_TAPZ6=slots:155,120,931,215:up.up.up.up.up.a
+DM_BOT_TAPZ7=slots:155,340,931,215:up.up.up.up.up.down.a
+DM_BOT_TAPZ8=slots:155,560,931,215:up.up.up.up.up.down.down.a
+DM_BOT_TAPZ9=slots:155,780,931,215:up.up.up.up.up.down.down.down.a
+# 12-13 the user: : course select's Rules pill (G28) above the grid
+# below, its ZL hint line (G29) under it (screen 11's start marker: the pill's backing, the first of them, its first texture the 1920x1080 mask); G30: the name plate zoomed 2.5x on top (mode z), its right and bottom kept: its text and its shaded plate (600x320; ), from the music note on (screen 11's zoom marker ^: every course draws it just before), so the music hint and the course drawing before it stay
+DM_BOT_G28=375,12,430,72:320,30,645,108
+DM_BOT_G29=20,1018,1000,50:20,955,1200,60
+# 12-13 the user:  (the ? tile's one-line name "Random" is wider than the rest): the rectangle 620 wide, the same 2.5x, still right and bottom kept
+DM_BOT_G30=1300,700,620,300:370,250,1550,750
+# 12-13 the user: : 
+# (the Rules menu below was undone: see the HUDBLUR note) the Rules pill (G28); the Rules button's red highlight (28x28 / 24x24) with the pill
+# 12-13 the user: 
+#: the Rules menu above again; the grid (G23) and the Rules button (G28, its 1x1 backing and its text) stay below while it is open (screen 2's
+# rules held, ended at the menu's own panel so the menu's pieces stay above), the lower screen's HUD blurred and dimmed (DM_BOT_HUDBLUR); its taps on the upper screen (TAP2 t)
+# 12-13 the user:  and then : the ZL board stays below (G20) over the
+# grid (held below too, unblurred: the board covers it) and under the Rules button (G28), taps below (TAP3)
+DM_BOT_G20=230,90,1460,900:0,158,1240,764
+DM_BOT_HUDBLUR=rules:14,70
+# 12-13 the user, the ZL board over rider select: : rider select's lower picture
+# (kept while it shows) blurred and dimmed behind the board; rider select's pieces no longer held under it (SCREEN13 without +); the Rules button below (G28) only
+# when the board was opened from course select (rules "zlboard<course/")
+DM_BOT_HUDFADE=ready|solo|trready:zlboard|rules:12,55
+# 12-14: rider select after a gap (from course select): the lower screen black while the game fades in (dark rectangles in the pieces, the backdrop
+# dipping dark), then up from black, backdrop and pieces together
+DM_BOT_HUD_IN=ready:16:8|solo:16:8|trready:16:8
+# 12-13 the user: : the course's drawing (a 1e0f2e9d picture of its own size
+# per course, drawn before the music note) zoomed onto the left (G31, mode z, no ^); the music hint's buttons (120x68) and the preview (1920x1080) of that shader left as they are (mode n)
+# 12-13 the user: : the drawings sit in 1600..1920 x 40..340; that strip onto the left edge
+DM_BOT_G31=1600,40,320,300:30,30,800,750
+# 12-13 the user, "Yes" (taps on the grids, made as pad presses: the game's menus read no touch): tap a course, rider or machine below and the cursor goes there;
+# tap the cursor's own tile to pick it (front_bot.inc DM_BOT_TAP: the cursor found by its colour in the lower HUD image, red frame / white frame)
+DM_BOT_TAP0=course:r,60
+DM_BOT_TAP1=picker:w,70
+# 12-13 the user: : the menus' yellow highlight; the Rules menu's rows step their value
+DM_BOT_TAP2=rules:y,150,vt
+DM_BOT_TAP3=zlboard:y,150
+DM_BOT_TAP4=cpu:r,300,v,31,66
+DM_BOT_KEY15=1bcfaf8276b38032,460,540
+# The map's and the lap's shaders also draw menus' boxes, loading screens and TIME UP's letters in the same scene: their rules are on only while the
+# speedometer (1bcfaf82, 460x540) was drawn in the last frames, i.e. in a ride (the UI's vertices come from a buffer the vertex shader reads itself,
+# so rule r's box check cannot see where they are)
+DM_BOT_KEY0=1bcfaf8276b38032,460,540
+# (12-12: each Kirby group keyed by the ring or the disc, whichever is drawn (the disc comes before the eyes in a frame), and held 6 frames: a frame without the ring had him flash above.
+# The eyes' 780x960 sheet is not a key: its own rules would then move it anywhere)
+# The loading screens' Kirby (bottom right: the 120x120 ring, the 68x68 disc, its eyes from the 780x960 sheet; drawn only in loads and transitions) below, centred at three times its size
+# (12-24, the user: : 6 and 7 where 79 is, on every screen)
+DM_BOT_G6=1740,900,170,170:1030,870,190,190
+# 12-14 (the user: the loading ring over the stats): on the loading screens (rtload, the stats panel shown) the loading Kirby goes to the bottom right below the panel instead
+DM_BOT_G79=1740,900,170,170:1030,870,190,190
+DM_BOT_KEY6=1e0f2e9d,120,120|1e0f2e9d,68,68
+DM_BOT_KEY_HOLD6=6
+# its centre disc (68x68) alone while it fades in: the same place, keyed on itself
+# (12-14: not on the Checklist (a rule before them, mode n): it draws a 68x68 sheet of its own, moved and blown up 3x it blacked out the lower screen;
+# region-checked (mode r) the ring and disc never matched at all)
+DM_BOT_G7=1740,900,170,170:1030,870,190,190
+DM_BOT_KEY7=1e0f2e9d,68,68|1e0f2e9d,120,120
+DM_BOT_KEY_HOLD7=6
+# (12-13: the eyes drawn before their sheet is bound (no texture: 65535,65535 in the rules) moved with them: they had shown as a grey disc above, the user: )
+# DM_BOT_BLUR: the upper picture blurred behind the lower screen where no art is shown, at this percent of its light (0: off, DM_BOT_BG's colour)
+DM_BOT_BLUR=0
+# DM_BOT_SCREEN<n>: the screen the game shows, by a draw only it makes (n: priority, 0 first); logged as . Screen rules (name/ in DM_BOT_RULES)
+# apply on their screen only, to its draws after that signature in the frame
+# (12-24: the big box, msgbig, and the small one, msgbox, each a screen: the small one draws the same panel, but into a canvas of its own)
+DM_BOT_SCREEN0=msgbig:f27f5378,620,440@1920,1080
+DM_BOT_SCREEN1=msgbox:10fa819f,1600,836
+DM_BOT_SCREEN2=zlboard:10fa819f,1460,900
+DM_BOT_SCREEN3=rules:1e0f2e9d,900,972/1e0f2e9d,900,972
+DM_BOT_SCREEN4=cpu:1e0f2e9d,908,1080
+# (12-13: its end the challenges box (f27f5378 1264x160): the pause rules (group 16) take the panel only; the box and Photo Mode after it are groups 17 and 18)
+DM_BOT_SCREEN5=pause:10fa819f,760,1080/f27f5378,1264,160
+# 12-22, the user: : it matched solo, whose rules cut it to pieces
+# 12-23, the user: : the vote matched stload (its frame's shader), whose strips cut it to pieces: the four cards
+# below, whole, with touch (200, 201: its rows), the stadium under the cursor large above (DM_BOT_PICKED2). Its cards' pictures are 1920x1080
+DM_BOT_STAY=checklist
+DM_BOT_SETTLE=rtcount:6<rtload|ctvote:6<rtload|zlmain:4|rtroad:6<cinema|ctcpu:3<rtload|savecard:3<nextst|rtload:2<rtfail
+DM_BOT_SCREEN8=ctvote:ea10076a,1,1+1920,1080
+DM_BOT_G200=0,0,1920,540:0,125,1240,349
+DM_BOT_G201=0,540,1920,540:0,606,1240,349
+DM_BOT_G202=0,0,1,1:0,0,1,1
+DM_BOT_PICKED2=ctvote:ea10076a,56,4:ea10076a,1920,1080:0,0,1920,1080:100:ea10076a,1,1
+DM_BOT_TAP13=ctvote:r,60
+# and what was collected in the city (its P1 bar 1920x80), which matched the button count's screen: white boxes. The power-ups below, large (203); the machine, its numbers and OK above
+DM_BOT_SCREEN9=ctstats:1e0f2e9d,1920,80
+DM_BOT_G203=100,30,1000,840:6,24,1228,1032
+DM_BOT_G204=950,530,20,20:950,530,20,20
+DM_BOT_ART29=ctvote|ctstats:picture,0,0,1920,1080,45,8
+DM_BOT_TAPZ38=ctstats:0,0,1240,1080:a
+DM_BOT_SCREEN10=stload:cfc96189,1,1
+# the last lobby before City Trial and a stadium (each rider's machine): it matched trlobby (the same Ready plate). Over once Ready is pressed (the card's picture is drawn by another shader then): its animation is whole above
+# its CPU Group Settings
+DM_BOT_SCREEN11=ctcpu:1e0f2e9d,256,8
+DM_BOT_SCREEN12=ctgo:d51a8e86,688,600
+DM_BOT_SCREEN13=ctlobby:b2ba19e5,688,600|6a3f3464,384,384
+# rtoption, the machine pick (12-23, the user: ; its lower screen held the old stats under the loading Kirby): the panel's body, its
+# machines, below, larger (165) and picked by touch (the red frame); the machine's name (166) and what it does (167) above, larger
+DM_BOT_G165=250,160,1400,702:0,229,1240,621.8
+DM_BOT_G168=250,160,1400,702:250,150,1400,702
+DM_BOT_G166=320,30,1280,100:0,0,1920,150
+# (12-23: 179: the full screen dimming, by its middle: a black wedge beside the slanted description; left out)
+DM_BOT_G179=940,520,40,40:940,520,40,40
+DM_BOT_G167=1031,868,889,212:764,804,1156,276
+# (12-24, the user: : the pictures are cut to about 160 to 200 pixels each, so any that size; on the panel's own light ground)
+DM_BOT_PICKED=rtoption:92cffbe0,120,120:4bf08868,90,90+:140,180,1160,860:100:1e0f2e9d,0,0:fill=E9EBEE
+DM_BOT_TAP10=nextst:y,150,s
+DM_BOT_TAP9=rtoption:r,60,l
+DM_BOT_SCREEN14=rtoption:4bf08868,1920,1080
+DM_BOT_SCREEN15=memories:f27f5378,1920,72
+# (12-23: a rest stop's pick of a stat to raise, by its cards; it has the story scenes' dark edges, so above them)
+DM_BOT_SCREEN16=rtpick:10fa819f,1200,1200
+# its cards large, its stats in two columns under them (45: Boost to Glide, 141: Weight to HP; 148: their panel and the numbers' dark backings, left out), the stage track where the road has it
+DM_BOT_G170=460,140,970,440:47,160,1146,520
+DM_BOT_G45=10,38,325,222:40,696,550,376
+DM_BOT_G141=10,258,325,222:650,696,550,376
+# 12-24, the user: : the rest stop's three cards, each one's own stat large beneath it
+# (picture and number, then the bar; the row found by its picture, DM_BOT_OFFER); all nine as before while the cards are not three known stats
+DM_BOT_OFFER=rtpick:1200,1200:256,256:66,44,9:109:112:115
+DM_BOT_G109=60,44,106,44:76,705,304,126
+DM_BOT_G112=170,44,280,44:80,850,372,90
+DM_BOT_G110=60,44,106,44:468,705,304,126
+DM_BOT_G113=170,44,280,44:472,850,372,90
+DM_BOT_G111=60,44,106,44:860,705,304,126
+DM_BOT_G114=170,44,280,44:864,850,372,90
+DM_BOT_G115=8,38,450,442:8,38,450,442
+DM_BOT_G148=60,30,110,420:60,30,110,420
+DM_BOT_TAP11=rtpick:y,150
+DM_BOT_SCREEN17=cinema:7e448974,1920,1080|1e0f2e9d,~1921,1000
+# 12-23: NEXT STAGE (the map to the next stage) whole above; the save question over it, after the blur the game puts under its card, below as savecard has it
+DM_BOT_SCRNOT=rtroad:03508888,172,4|rtroad:10fa819f,290,80,90|nextst:f27f5378,68,68|rewards:10fa819f,1020,680|rtchal:10fa819f,290,80,90|rtcount:10fa819f,290,80,90|ride:10fa819f,290,80,90
+DM_BOT_SCREEN20=nextst:8ebfaa3e,4,28>0054e618,1920,1080
+# 12-24, saving between stages: the list of saves over NEXT STAGE (svl: its row frame while the next stage's name bar is drawn: a load card has the map's line too) and the question on one of them (svq: the frames of
+# its No and Yes), each whole below on the stage's picture, that picture alone above; that picture is what comes before the blur (the start marker, mode..>), the white over it left out
+DM_BOT_SCREEN50=_nx:1e0f2e9d,272,4
+DM_BOT_SCREEN18=svq<_nx:f27f5378,96,96>48b79948,1920,1080
+DM_BOT_SCREEN19=svl<_nx:f27f5378,68,68>48b79948,1920,1080
+DM_BOT_G208=210,86,1500,980:0,170,1240,810
+DM_BOT_G209=950,530,20,20:0,0,20,20
+# 12-24: a results board of four riders (Top Ride; DM_BOT_COUNT's second entry for results counts its rows): from the left edge to the buttons, under the coins
+DM_BOT_G212=1510,55,410,466:16,130,728,827.4
+DM_BOT_G210=0,900,700,40:0,0,20,20
+# 12-24, the machine pick (): its white body over the whole lower screen, no band between two strips
+DM_BOT_G211=930,436,60,52:0,0,1240,1080
+DM_BOT_TAPZ50=svq:285,865,320,100:b
+DM_BOT_TAPZ51=svq:645,865,300,100:right.a
+DM_BOT_SCREEN21=ngcard<savecard:f27f5378,96,96
+DM_BOT_SCREEN22=savecard:10fa819f,200,164
+DM_BOT_SCREEN23=slots:d2defc75,32,32@1920,1080
+DM_BOT_SCREEN24=picker:1e0f2e9d,452,264@1248,1278|1bcfaf82,1248,1278
+DM_BOT_SCREEN25=course:1bcfaf82,1239,593^f27f5378,184,184>03508888,1920,1080
+# 12-22 Top Ride's lobby (its Ready plate's 64x88 corner, in no other dump): it matched the Air Ride lobby, whose rules cut its Ready at the edge and took Player 1's tag off its rider
+DM_BOT_SCREEN26=trlobby:f27f5378,64,88
+DM_BOT_SCREEN27=lobby:f27f5378,128,56>f27f5378,16,16
+# 12-14: with the cursor on Name its label is drawn (1e0f2e9d 456x104, seen in no other dump) and 38ece963 goes: the lower screen fell back to the blur
+# 12-14 the user on Road Trip (, ): its
+# victory screen (the 960x320 sheet) is its own screen (it was rider select's, ready: cut in its pieces, its header and items garbled below)
+# (12-14) its FAILURE screen (its 1292x420 sheet): Start Over / Retry below, under the held stats
+# (12-23: and RETIRED, out of HP, its lettering 1600x280: it was taken for the road, the coins below, its buttons above)
+DM_BOT_SCREEN28=rtfail:1e0f2e9d,1292,420|1e0f2e9d,1600,280
+DM_BOT_SCREEN29=rtvictory:1e0f2e9d,960,320
+# 12-22 the user: : City Trial and Road Trip have no machine panel, and rider select's pieces left a hole there. ready is the screen
+# with the machine's panel (its name's plate, 436x228, highlighted 896x360: City Trial's Free Run has one too; its picture's size is each machine's own); Top Ride's
+# (its 552x184 plate) has a wider row of icons, Free Control: trready; without a machine, solo: its own layout (groups 87-94)
+DM_BOT_SCREEN38=ready:1e0f2e9d,436,228|1e0f2e9d,896,360
+DM_BOT_SCREEN39=trready:1e0f2e9d,552,184
+# City Trial's Stadium list: its grid below with touch, as course select's
+DM_BOT_SCREEN45=stadium:8ebfaa3e,260,208
+DM_BOT_SCREEN40=solo:38ece963,64,64|1e0f2e9d,456,104
+DM_BOT_SCREEN41=rttitle:1e0f2e9d,1200,312/1e0f2e9d,680,680|1e0f2e9d,1,1|1e0f2e9d,100,100
+# 12-14 the user ("fix it": the lower screen black behind the Checklist): the Checklist (its 1920x140 top band) is its own screen; the mode
+# panel keeps drawing behind it, so it was modemenu, whose backdrop (the panel's preview, hidden there) is black. Its art: the top picture's colours
+# (12-22: ahead of the race count, whose text shader its texts share: that one's cuts left black boxes above)
+# (12-23) the Rewards List, over the checklist: its own screen (before it: it draws the checklist's signature first)
+# 181 its sort and filter, 182 its list, below; 184 185 the picked reward, above in the middle (two parts: the sort button is beside its corner); 180 the tabs, 183 the task strip where they are
+DM_BOT_G180=-400,-50,1370,125:-400,-50,1370,125
+DM_BOT_G181=800,72,1120,76:0,80,1240,84
+DM_BOT_G182=822,148,1098,742:24.4,164,1215.6,821.5
+DM_BOT_G184=20,150,800,740:562,150,800,740
+DM_BOT_G185=20,100,780,50:562,100,780,50
+DM_BOT_G183=-400,890,2400,400:-400,890,2400,400
+DM_BOT_SCREEN6=rewards:1e0f2e9d,832,400
+DM_BOT_SCREEN7=checklist:1e0f2e9d,1920,140/765f9cbc,64,64|3327ecc7,128,768|80788d8a,1920,300
+# 12-14 the user (12-13: ; 12-14 picked "copy it"): the main menu's ZL board open (its two
+# sub-canvases drawn, fs 10fa819f into 742x392 / 800x460) is its own screen, over modemenu; the board is a 3D desk object, so it stays above too
+DM_BOT_SCREEN42=zlmain:10fa819f,742,392@2048,1024|10fa819f,800,460@2048,1024
+# ...and the mode panel's held card (DM_BOT_HOLD0) kept through it, for the way back (else the panel came back black and the bands went)
+# (12-22: and through the lobbies: back in a mode's menu its bands were the video's blur)
+DM_BOT_HOLD_DROP=checklist|rewards:ready|solo|trready|lobby|trlobby|course
+DM_BOT_HOLD_KEEP=zlmain|modemenu|rtload|ready|solo|trready|course|stadium|picker|zlboard|rules|cpu|lobby|trlobby|checklist|rewards|msgbox|msgbig|memories
+# 12-13: or the preview put into the panel (fs 10fa819f, the 1024x576 preview into the 1024x1024 panel): Rules and Personal Best show a still, not the video,
+# so the video draw alone dropped the screen (the lower screen went black there)
+DM_BOT_SCREEN43=modemenu:7e448974,960,540@1024,576|10fa819f,1024,576@1024,1024
+DM_BOT_SCREEN44=title:1e0f2e9d,1704,624
+# a Road Trip challenge (the speedometer drawn: the road has none) a screen with no rules, above the road's, so the race rules have its HUD (12-14:
+# the challenges draw the stage badge too, and the road's cut took their map and timer)
+# (12-14) a challenge with a map (the minimap's draws): no rules, the race rules have it
+# TIME UP (12-14, the user: ): its wipe's
+# streaks (128x768) key a screen with no rules below the victory (the victory card draws over the wipe's end) and above the road, so the road's
+# cuts leave the white wipe whole
+# 12-23 the user: : the shop between its challenges (its tiles, 272x248), it was the loading screen's leftovers: the goods below
+# with touch (a tap picks, a tap on the picked one buys), the coins and the stats they change above, larger, in the middle
+DM_BOT_SCREEN30=rtshop:1e0f2e9d,272,248
+DM_BOT_TAP7=rtshop:b,240,b,290,345
+DM_BOT_TAPZ37=rtshop:560,965,616,105:plus
+DM_BOT_G140=0,130,1010,950:65,20,1111,1045
+# (12-24 the user: : its orange fill is bbd5e6ee, moved with its frame now, and its masks (d560e9c6, bdb2fb7d into
+# the layer) are left where the game puts them: the fill looks them up by its own place in the game's picture, not by the pixel drawn; Top Ride's lap numbers the same)
+DM_BOT_G142=0,0,440,80:0,0,440,80
+DM_BOT_G143=1400,0,520,90:1400,0,520,90
+DM_BOT_G144=1040,130,740,640:553,100,814,704
+DM_BOT_G147=1040,770,550,240:553,804,605,264
+DM_BOT_G145=1785,130,135,640:1785,130,135,640
+DM_BOT_G146=1590,770,330,310:1590,770,330,310
+DM_BOT_SCREEN31=rtup:0eb38fd3,128,768|3327ecc7,128,768
+DM_BOT_SCREEN32=rtmap:ea10076a,240,240|1b6125d4,240,240|d2defc75,240,240
+# (12-14, the user: 
+#): a challenge without one (the speedometer drawn, no map): its count 3x in the middle below (64), the timer
+# (65) and HP gauge (66) below as the race has them, all else above (67-75)
+DM_BOT_SCREEN33=rtcount:3d8af22e,1,1|c0572862,1,1
+# (12-14, the user: ): rtcount was the speedometer
+# with no map, so TIME UP (the map gone) cut its white flash; now the count's own draws (two 1x1, Button Rush only); any other challenge frame (the
+# speedometer) a screen with no rules, above the road's (the challenges draw the stage badge too)
+# (12-23, the user: , and no speedometer below, ): a fight without map or count: the timer large in the middle
+DM_BOT_G169=810,36,300,64:188,446,864,184.5
+# (12-23: and Road Trip's Top Ride races, by their field list 290x80: no map either)
+DM_BOT_SCREEN34=rtchal:1bcfaf8276b38032,460,540
+# and the road between its challenges (the stage track, 1e0f2e9d 64x44) its own, before ready (the road draws ready's signature too)
+# (12-14, the user: 
+#) the loading Kirby (68x68 / 120x120) a screen with no rules above the road's, so the loading rules have it
+# 12-24, the user: : a Top Ride race (Road Trip's or its own) is a screen of its
+# own: the standings (four riders) from the top left below, as wide as the screen, under the timer (69); no map. 68: the rows (the laps' masks left where they are: looked up by the piece's own place); 34: the riders' tags stay with them
+DM_BOT_SCREEN49=tride:10fa819f,290,80|ea10076a,1,1+180,180
+# (Road Trip has five riders, 12-24: the rows measured, as large as they fit: DM_BOT_FIT)
+DM_BOT_G68=0,8,260,322:0,165,1240,905
+DM_BOT_G69=810,36,300,64:332,-18,576,166.4
+DM_BOT_G215=0,0,1920,1080:0,0,1920,1080
+DM_BOT_SCREEN35=rtload:1e0f2e9d,68,68|1e0f2e9d,120,120
+# Road Trip's machine pick over the road (12-14): the road's rules, but a name of its own (the pause peek waits for the road itself; no pause here)
+DM_BOT_SCREEN36=rtmsel:f27f5378,152,220
+DM_BOT_SCREEN37=rtroad:1e0f2e9d,64,44
+DM_BOT_SCREEN46=ride:1bcfaf82,460,540|1e0f2e9d,64,44
+# 12-13: a race's results (its six ranking rows, 1bcfaf82 824x156)
+DM_BOT_SCREEN47=results:1bcfaf82,824,156
+# The message boxes (the first pop-ups): group 8 the small box laid on whole from its own canvas, group 9 the big box's pieces, both centred below
+# 12-24 the user (New Game +'s difficulty: ): the box's panel over the whole lower screen, no black above
+# and below. The big box: 221 its panel (its inside stretched), 9 its pieces at their size, 222 whatever else is drawn in its buttons' icon column (Super Hard's gauge). The small box is one picture: its
+# middle (219: words and buttons) in its shape, the bare panel over and under it (218, 220) stretched to the edges (220 at one scale both ways, set so that its slanted stripe runs on)
+DM_BOT_G9=340,15,1240,1080:0,0,1240,1080
+DM_BOT_G218=446,196,1028,184:0,0,1240,361
+DM_BOT_G219=434,380,1052,430:0,360,1240,507
+DM_BOT_G220=947,810,466,80:0,867,1240,213
+DM_BOT_G221=370,135,1180,800:0,0,1240,1080
+DM_BOT_G222=640,110,180,830:300,95,180,830
+# Road Trip's title menu: its four choices and the selection bar below, larger (the logo and the ZL footer stay above)
+# 12-24 the user (): five choices once the story is done (New Game +)
+DM_BOT_G10=650,440,620,400:0,140,1240,800
+# The title screen (its logo, 1704x624, the signature): its PRESS ANY BUTTON (16 glyphs of the e7ef0964 font, its only such draw there) below, centred and larger, over the title's own backdrop; the logo stays above
+DM_BOT_G11=640,760,640,110:60,444,1120,193
+# The title's black bars (8ebfaa3e, a 256x8 ramp on a 2000x76 quad at the top and at row 1004) and its wind (12-13 the user: 
+#: the particles of ac4e3f34 and 59e56b12, drawn in pass 5 with the title's camera) copied below, the top screen's middle
+# 1240 columns at their size (they stay above too)
+# (c~: held, as the streaks come before the logo, the title's signature, in a frame)
+# 12-13 (later) the user: : the wind's rows moved up by the 275 rows
+# PRESS ANY BUTTON moves (its centre from row 815 above to 540 below), so the streak through it above runs through it below; the bars (group 19) stay where they are
+DM_BOT_G13=340,275,1240,1080:0,0,1240,1080
+DM_BOT_G19=340,0,1240,1080:0,0,1240,1080
+# and its fade to black on a press (the 1x1 quad over the whole picture) copied below over the whole screen, so both screens darken together
+DM_BOT_G14=0,0,1920,1080:0,0,1240,1080
+# the title's black bars (top 75 rows, bottom 75: the top screen's, P3 8,7,22 in sRGB)
+DM_BOT_ART_BARS=title:75,75,06071A
+# DM_BOT_ART<n>: the lower screen's background (the first entry for the screen wins): Road Trip's title menu its own backdrop image (no logo, menu or pop-ups) mirrored at the seam and blurred, the road reflected (the user's pick 12-12: B)
+# 12-14 (the user 12-13: Save Select ): its list and the save's card keep the title menu's backdrop (screen|screen...)
+# (12-22: the title the same way up too, as the user picked for Save Select below: its city stood on its head)
+# 12-24: the heavy blur Road Trip has everywhere else, no second sharp road
+DM_BOT_ART0=rttitle|ngcard:picture,0,0,1280,720,60,9
+# 12-14 the user (, then picked ): Save Select's list and card the same way up, blurred
+DM_BOT_ART1=slots|savecard|svl|svq:picture,0,0,1280,720,60,9
+DM_BOT_ART15=memories:1e0f2e9d,0,1024,1024,100
+# The main menu: its mode preview video (the target 7e448974 decodes into, 1024x576) whole across the lower screen, over itself blurred at 55% light
+DM_BOT_ART2=modemenu:7e448974,T,1024,576,55,0,0,0,0,2,3
+# 12-13: Personal Best shows no video: its picture is drawn in pieces straight into the desk's 1024x1024 panel (the lower screen went black there). Then
+# the panel itself (the target fs 10fa819f puts the preview into), its top 1024x576 the preview, fitted the same way
+DM_BOT_ART3=modemenu:10fa819f,T,1024,1024,55,0,0,1024,576,2,3
+# 12-13 the user: the video : the fitted video 1.15x, as bright as the desk's lit box above shows it
+DM_BOT_ART_GAIN=115
+# The main menu (12-12): the mode card (its colour and icon, drawn a few frames after a selection into the desk panel's 1024x1024 picture, then faded) held on the
+# upper screen's panel, solid, until the next one; the preview video is left out there (rule modemenu/12 h~: hidden, before the screen's signature in a frame too) and plays only below (DM_BOT_ART2).
+# DM_BOT_G12 is the hidden rule's group (its rectangles unused: nothing is drawn below); DM_BOT_HOLD0 the card: the video's 1024x576 at the picture's top, 1e0f2e9d's draws
+DM_BOT_G12=0,0,1024,576:0,0,1024,576
+DM_BOT_HOLD0=modemenu:12,0,0,1024,576,1e0f2e9d
+# The main menu's bands (12-13, the user's pick: mode colour + icon): above and below the fitted preview video, the held card's colour (DM_BOT_HOLD0), its icon in
+# the top band, and the game's caption () white in the bottom one: the panel overlay the desk's draw aee3da16 samples (2048x1024), rows 776..900
+DM_BOT_BANDS0=modemenu:0,aee3da16,2048,1024,0,776,2048,124,85,0
+# 12-13 (the user's pick, ): the bands cut from the selected mode's own card instead: its name slice above the video, its lower edge below
+# with the caption under it, on its frame colour. The card sheet: the 2048x1024 the desk's draw 3a5a9f2a samples (binding 11), cards 824x512 (Air Ride, City Trial /
+# Top Ride, Road Trip); top slices 150 rows from 191,123,259,181 (name + dots), bottom slices 86 rows from 382,382,400,330; picked on the GPU by the frame colour (column 20)
+# matched by hue (the held fill is a darker shade: Air Ride 139,30,19 vs frame 222,2,0); fills c0..c3 can be appended (hex) if a mode ever picks wrong
+# 12-13 the user: , , 
+#: no caption (,85,0 above), the bottom slice the whole band (150 rows), the cards told apart by their held fills as measured (Top Ride's 162,55,0 was nearer
+# Air Ride's frame), the slices lifted as the lit desk shows them and stretched to the full width
+# 12-13 the user: , , the name , 
+#: every card cut at its middle row (256: Road Trip's tag 106..406 halved), the slices 150 rows each side of it; the names lifted into cells of 120 rows (boxes
+# measured on the sheet: name box, then dots box, per card: Air Ride, City Trial, Top Ride, Road Trip), drawn over the top band; names and dots left out of the art
+# (City Trial's bottom slice 20 rows higher, 12-13 the user: : its stripe whole at the band's lower edge)
+DM_BOT_BANDCARD0=3a5a9f2a,2048,1024,824,512,150,150,106,106,106,106,256,236,256,256,20,980904,014F16,A23700,071938
+# 12-13 the user: Top Ride's name , , ; then Road Trip's
+#  and Air Ride's swoosh "split": the name and its dots lifted as two tight boxes (art left in place), Top Ride's dots only left out
+DM_BOT_BANDNAME0=140,96,204,480,290,140,314,440,334,376,137,740,239,414,239,716,259,243,264,685,380,320,381,612,400,376,195,722,296,430,297,668,316
+DM_BOT_BANDNAME_DOTS=1,1,0,1
+DM_BOT_BANDNAME_AT=t,t,b,t
+# 12-13 the user (a mode's own menu): after the mode's name goes : the hovered option's name, as the
+# upper picture shows it, in that gap. The option is known by its description's glyphs (the 5th text draw, fs 9f45d92d: its records' sizes in the font atlas, 224-byte
+# records, words 20 and 25, hashed: the atlas places change from session to session, positions and colours animate); the name's rectangle measured on the Thor with it hovered. Air Ride: Race, Time Attack, Free Run,
+# Online Match, Rules, Personal Best. 12-13 the user, seeing it: , : left off (the names, lifted from the
+# 1280x720 picture and drawn in the names' black, did not sit on the card)
+# DM_BOT_HOVER_WORDS=224,20,25
+# DM_BOT_HOVER0=9f45d92d,f7eccf3c18c156e9,1176,128,209,58
+# DM_BOT_HOVER1=9f45d92d,ef3930aca935dc2d,1209,406,286,44
+# DM_BOT_HOVER2=9f45d92d,1aa80e92be3e3299,1309,634,248,45
+# DM_BOT_HOVER3=9f45d92d,d8ddd0f73e24c133,1219,876,296,57
+# DM_BOT_HOVER4=9f45d92d,6c7cd3ec6b4e3935,1563,245,129,34
+# DM_BOT_HOVER5=9f45d92d,5a2cb2a1e6cad68f,1656,582,156,94
+# 12-13 the user: : the Lessons tile (the desk's fs fd06a9d7 samples its 1024x1024 sheet) gives its lettering
+# (top band) and its cap icon (bottom band), their white over the swinging colour
+DM_BOT_BANDLESSON0=fd06a9d7,1024,1024,35,862,270,916,49,610,253,814
+DM_BOT_BANDCARD_CROP=44
+# each card's colour as the lit desk shows it (Thor screenshot 12-13; the desk crops the frames off, so its art's colour): the side bars and the slices' frame
+# pixels; the slices lit as the desk lights them, fitted over 8 measured colours (one shared byte lift had left Top Ride off and Road Trip )
+# (screenshots of either screen give Display P3 bytes: the panels run in P3; these are the sRGB values the game's own pictures carry)
+# 12-13 the user: , picked the top screen's big panel as the reference: its colour per mode (Thor screenshot, P3 to sRGB)
+DM_BOT_BANDCARD_LOOK=FF564B,3BBE74,FFA137,5478AA
+DM_BOT_BANDCARD_GRADE=1.643,1.182,1.134,0.051,0.057,0.050
+DM_BOT_BANDCARD_STRETCH=1
+# 12-13 the user: Lessons : its tile's swing (Thor screenshots, P3 to sRGB), for any held card that is no mode's
+DM_BOT_BANDCARD_NONE=FEAA33,FF3AB5,4200
+# (the title's white backdrop: ART7 since 12-13, when ART3 was given twice and the first one, the Personal Best still, took the title's white away below,
+# the user: )
+# (before the next one: the loading picture is 1920x1080 too, there on some frames only)
+DM_BOT_ART6=stload:picture,0,0,1920,886,80,8
+DM_BOT_ART7=title:1e0f2e9d,0,1920,1080,100
+# 12-13 the user, of the race's black lower screen: picked : the upper picture halved seven times (15x9, only its colours), stretched smooth, at 45% light
+DM_BOT_ART4=ride:picture,0,540,1920,540,45,8
+# 12-13: the pause menu below over the paused scene, blurred (its panel is see-through, as it is over the game above)
+DM_BOT_ART5=pause:picture,0,0,1920,1080,70,8
+# 12-13 the user: the start's other parts, , : the
+# cinematic below too, the upper picture softly blurred (its video's own texture is its raw colour planes: green, and a frame behind)
+DM_BOT_ART8=cinema:picture,0,0,1920,1080,65,8
+# 12-13: the TAKE OFF! lobby before a race (its lower screen was black): its picture blurred below
+# (12-13: only its colours, level 6: the riders blurred below read as a copy of the top, )
+DM_BOT_ART30=ctlobby|ctgo|ctcpu:picture,0,0,150,1080,90,8
+DM_BOT_ART9=lobby|trlobby:picture,0,110,400,250,80,8
+# and the results: their picture blurred behind the ranking list below
+DM_BOT_ART10=results:picture,0,0,1920,1080,70,8
+# 12-13 the user: : no more black lower screens. Rider select, the CPU settings and the rules screen their picture blurred, and any
+# moment no screen is known (start-up notices, menus not named here) the same (a * picture entry applies only then)
+# (rider select's background below: the scene's backdrop copied before the model is drawn, DM_BOT_SNAP; black until it is)
+DM_BOT_ART11=ready|solo|trready:#000000
+# 12-13 the user: : the scene's bottom left
+# 12-13 the user: : the bottom right, below the boost's sparks
+# 12-13 the user:  and 
+#: the finished picture (as the upscaler leaves it, copied at the HUD's first draw), a smaller corner clear of the star, at 114% light (measured 12-13: the copy came out 12% darker than the top screen at 100)
+DM_BOT_SNAP0=ready,zlboard:10fa819f:92:1060,525,220,192:l
+DM_BOT_SNAP2=solo,zlboard:10fa819f:92:1060,525,220,192:l
+DM_BOT_SNAP3=trready,zlboard:10fa819f:92:1060,525,220,192:l
+# the pickers: the finished scene (backdrop only there) as the upscaler leaves it (HDR before it: white), copied at the HUD's first draw, whole (two copies in turn: no flashing)
+DM_BOT_SNAP1=picker:10fa819f:92:0,0,0,0:l
+# (12-23: opened from Free Run the scene is not drawn again: no copy, black below; then the picture's own colour under the stats, far from the pink, DM_BOT_ART14)
+# DM_BOT_ART_SAT: the copied backdrops' saturation, percent (12-14 the user: )
+DM_BOT_ART_SAT=112
+DM_BOT_ART12=cpu|rules:picture,0,0,1920,1080,70,8
+DM_BOT_ART13=msgbox|msgbig:picture,0,0,1280,720,60,9
+# 12-13 the user: : the pickers' 3D scene holds the
+# backdrop alone (the portrait is a panel of the HUD): its target, as the frame ends
+DM_BOT_ART14=picker:picture,0,680,330,300,95,8
+# 12-14: the open ZL board copied below, sharp (level 7), its shape kept against the bottom left, the desk blurred at 60% behind it; taps below
+# (the rectangle in the game picture's own pixels: 1280x720 here; 0,100,1460,980 had been cut to 1280x620)
+DM_BOT_ART16=zlmain:picture,0,60,980,660,60,7
+DM_BOT_TAPZ10=zlmain:100,405,700,395:up.a
+DM_BOT_TAPZ11=zlmain:76,813,1070,152:down.a
+DM_BOT_TAPZ12=zlmain:980,320,240,90:zl
+DM_BOT_ART17=checklist:picture,0,0,1920,1080,70,8
+# (12-14) Road Trip between rounds: the upper picture blurred behind the stats
+# 12-14 the user: 
+#: level 8 (8x5, only the colours) everywhere; the lower half of the top where the rider is (rides, the road and its challenges)
+# 12-23 the user: : level 9 (4x3)
+DM_BOT_ART18=rtvictory|rtfail:picture,0,0,1280,720,60,9
+DM_BOT_ART19=rtroad|rtshop:picture,0,360,1280,360,60,9
+DM_BOT_ART23=rtmsel:picture,0,360,1280,360,60,9
+DM_BOT_ART20=rtoption:picture,700,570,500,130,60,9
+DM_BOT_ART21=rtcount:picture,0,360,1280,360,60,9
+DM_BOT_ART25=rtmap:picture,0,360,1280,360,60,9
+DM_BOT_ART26=rtload|nextst|rtpick:picture,0,0,1280,720,60,9
+DM_BOT_ART27=rtchal|tride:picture,0,360,1280,360,60,9
+DM_BOT_ART28=rtup:picture,0,360,1280,360,60,9
+DM_BOT_ART24=*:picture,0,0,1920,1080,70,8
+# DM_BOT_ART_HOLD / DM_BOT_ART_FADE: after the art's draw stops, frames it stays as it is, then frames it fades to the background over (the title's white to the loading screen's black)
+DM_BOT_ART_HOLD=0
+# (0 since 12-13: the title's own fade to black is copied below (DM_BOT_G14), so its end is already black; the 10-frame fade showed grey over the loading Kirby)
+DM_BOT_ART_FADE=0
+# DM_BOT_PROBE: log each change in the set of HUD draws (finding pieces such as the loading screen's Kirby); a test aid
+DM_BOT_PROBE=1
+DM_BOT_LOG=1
+# DM_BOT_BG: the lower screen's colour where nothing is drawn (DM_BOT_BLUR 0, or no picture yet), the OLED's black
+DM_BOT_BG=000000
+# DM_BOT_ANCHOR: the lower screen shows a frame only with the map or the speedometer in it (Road Trip's victory screen still draws the boost gauge under its art)
+DM_BOT_ANCHOR=0,1
+# DM_DIRTY_STREAMS, DM_DIRTY_AHEAD (12-24): Road Trip loads its next area with eleven loaders and five job workers while the car drives, more write streams than the eight a
+# tracked range followed, and more pages were released one fault at a time. On the AYN Thor, three drives each: write faults 40,600 -> 20,200, time lost to long frames as the
+# area loads 1,497 -> 1,343 ms, the worst frame 424 -> 274 ms (nvn_dirty.c)
+DM_DIRTY_STREAMS=32
+DM_DIRTY_AHEAD=127
+# 12-24 the user: : X while riding flicks the left stick (the game's Quick Spin); in the menus X stays X
+DM_PAD_SPIN=x:-|rtmap|ride|tride|rtchal|rtroad|rtcount:50:4

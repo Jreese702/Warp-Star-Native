@@ -1,0 +1,18 @@
+#version 450
+// upscale_square.comp's scale, written straight into the network's output (gfx_vk_upsq.inc, DM_VK_UPSQ_DIRECT): the same sampling, the same three colour cases (pc.plain 0: a
+// signed square, 1: the colour as it is, alpha included (a key listed as <key>:raw), 2: the sRGB decode, alpha 1) and the same push constants, so a dispatch writes what
+// the intermediate and its blit wrote. Only the store differs: dst has no format qualifier (StorageImageWriteWithoutFormat), so the view's own format, the output's
+// (Kirby Air Riders' A2B10G10R10_UNORM, Ocarina of Time's B10G11R11), takes each value as the blit converted it, clamped to what the format holds. Keep the two
+// shaders' colour code alike: a change to one is a change to the other.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1) uniform writeonly image2D dst;
+layout(push_constant) uniform Size { uvec2 size; uint plain; } pc;
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    vec4 e = textureLod(src, (vec2(p) + 0.5) / vec2(pc.size), 0.0);
+    vec3 c = clamp(e.rgb, 0.0, 1.0);
+    vec3 lin = mix(c * 0.0773993805, pow((c + 0.055) * 0.947867334, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+    imageStore(dst, ivec2(p), pc.plain == 2u ? vec4(lin, 1.0) : pc.plain == 1u ? e : vec4(e.rgb * abs(e.rgb), 1.0));
+}
