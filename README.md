@@ -5,8 +5,8 @@ On a dual-screen handheld like the AYN Thor, the second screen is part of the ga
 
 | | |
 |---|---|
-| **Dual screen** | `WarpStarNative-1.0.0-dual-screen.apk`: the map, menus, timer and pickers move to the lower screen, and you can touch them |
-| **Single screen** | `WarpStarNative-1.0.0-single-screen.apk`: the whole game on one screen |
+| **Dual screen** | `WarpStarNative-1.0.1-dual-screen.apk`: the map, menus, timer and pickers move to the lower screen, and you can touch them |
+| **Single screen** | `WarpStarNative-1.0.1-single-screen.apk`: the whole game on one screen |
 
 **Download both from the [latest release](https://github.com/Jreese702/Warp-Star-Native/releases/latest).** Both are the same app underneath. Installing one over the other keeps your saves and files.
 

@@ -5,6 +5,7 @@
 //                          slot is empty) and its kind. The array is looked for by a thread of its own when the map comes up: one slot's worth read every 2 MB of the
 //                          writable mappings (the array is larger than that), then its first slot and its count by the type pointer. Checked at each frame's read (process_vm_readv: a page
 //                          freed meanwhile fails, it does not fault); nothing is written into the game
+//                                              two more: a word that is 0 while the thing is not out in the city (it is not shown then), and the kind it is now (kind is what the place was made with)
 //   DM_BOT_ITEMS_M=vt,stride,ptr,pos,id,kind,busy (hex)   the machines standing about: an array of its own (found the same way), each entry's pointer at ptr to an object with the
 //                          place, id (top digit 1) and kind; the entry's word at busy is 0 while nobody rides it (only those are shown). Their kinds: DM_BOT_ITEMS_KINDS' m<k>, a 128x128 icon
 //   DM_BOT_ITEMS_MAP=fs,w,h                    the draw of the island's picture (its second texture w x h), whose instance record says where the picture lies on the small map this frame
@@ -27,9 +28,9 @@ static const uint32_t g_item_fs[] = {
 };
 #define MI_N 1024
 #define MI_K 192
-typedef struct { uint8_t h[0x48]; float p[3]; } mi_slot;
+typedef struct { uint8_t h[0x48]; float p[3]; int32_t out, now; } mi_slot;
 typedef struct { uint64_t vt, stride; _Atomic uint64_t base; _Atomic int n, busy; uint64_t looked_at; const char *nm; } mi_arr;
-static struct { int gen, on, log; mi_arr a[3]; uint64_t rpos, rid; float up, down, me[3]; int have_me; uint64_t pos, id, kind, mptr, mpos, mid, mkind, mbusy; char fs[17]; uint32_t mw, mh; float uv[6], size, msize;
+static struct { int gen, on, log; mi_arr a[3]; uint64_t rpos, rid; float up, down, me[3]; int have_me, live; uint64_t pos, id, kind, out, know, mptr, mpos, mid, mkind, mbusy; char fs[17]; uint32_t mw, mh; float uv[6], size, msize;
     struct { int k, k2, m, pt, sil, tw, cat, off, seen; float c[3], rgb[3]; uint32_t hash, w, h; vtex *im; VkImageView v; VkDescriptorSet ds; } k[MI_K]; int nk, icons; uint64_t treg_seen;
     float m[8]; int g; uint64_t m_f; VkFramebuffer fb[3]; vtex *fbim[3]; VkPipeline pipe; VkShaderModule fsm; VkDescriptorPool dp; } MI = {.gen = -1};
 static uint64_t mi_bad[4096]; static int mi_nb;   // serials already hashed and not wanted
@@ -37,8 +38,8 @@ static int mi_rd(uint64_t a, void *out, size_t n) { struct iovec l = {out, n}, r
 static int mv_cat(int k, int m); static void mv_init(void);
 static void mi_init(void) {
     MI.gen = atomic_load(&vkb_bot_regen); MI.on = 0; const char *e = getenv("DM_BOT_ITEMS"); if (!e || !*e) return;
-    unsigned long long a, b, c, d, f; unsigned w = 0, h = 0; if (sscanf(e, "%llx,%llx,%llx,%llx,%llx", &a, &b, &c, &d, &f) != 5 || b < 0x48 || d > 0x40 || f > 0x44) { LOG("[RED] [bot] DM_BOT_ITEMS=\"%s\" not understood", e); return; }
-    MI.a[0].vt = a; MI.a[0].stride = b; MI.a[0].nm = "items"; MI.pos = c; MI.id = d; MI.kind = f;
+    unsigned long long a, b, c, d, f, o = 0, kn = 0; unsigned w = 0, h = 0; int nq = sscanf(e, "%llx,%llx,%llx,%llx,%llx,%llx,%llx", &a, &b, &c, &d, &f, &o, &kn); if (nq < 5 || b < 0x48 || d > 0x40 || f > 0x44) { LOG("[RED] [bot] DM_BOT_ITEMS=\"%s\" not understood", e); return; }
+    MI.a[0].vt = a; MI.a[0].stride = b; MI.a[0].nm = "items"; MI.pos = c; MI.id = d; MI.kind = f; MI.out = o; MI.know = kn; MI.live = nq == 7;
     { unsigned long long q[7]; e = getenv("DM_BOT_ITEMS_M"); MI.a[1].vt = 0; if (e && *e) { if (sscanf(e, "%llx,%llx,%llx,%llx,%llx,%llx,%llx", q, q + 1, q + 2, q + 3, q + 4, q + 5, q + 6) == 7 && q[4] <= 0x40 && q[5] <= 0x44 && q[1] >= 0x48) {
         MI.a[1].vt = q[0]; MI.a[1].stride = q[1]; MI.a[1].nm = "machines"; MI.mptr = q[2]; MI.mpos = q[3]; MI.mid = q[4]; MI.mkind = q[5]; MI.mbusy = q[6]; } else LOG("[RED] [bot] DM_BOT_ITEMS_M=\"%s\" not understood", e); } }
     { unsigned long long q[4]; e = getenv("DM_BOT_ITEMS_R"); MI.a[2].vt = 0; if (e && *e) { if (sscanf(e, "%llx,%llx,%llx,%llx", q, q + 1, q + 2, q + 3) == 4 && q[1] >= 0x48 && q[3] <= 0x40) { MI.a[2].vt = q[0]; MI.a[2].stride = q[1]; MI.a[2].nm = "riders"; MI.rpos = q[2]; MI.rid = q[3]; } else LOG("[RED] [bot] DM_BOT_ITEMS_R=\"%s\" not understood", e); } }
@@ -51,8 +52,8 @@ static void mi_init(void) {
         const char *at = strchr(t, '@'); if (at) sscanf(at + 1, "%ux%u,%f,%f,%f", &tw_, &th_, c3, c3 + 1, c3 + 2);
         if (n >= MI.nk || MI.k[n].hash != hs) { MI.k[n].hash = hs; MI.k[n].im = NULL; MI.treg_seen = 0; MI.icons = 0; mi_nb = 0; }   // (a live change's old icon is left: tests only)
         MI.k[n].k = k; MI.k[n].k2 = k2 < k ? k : k2; MI.k[n].m = mm; MI.k[n].w = tw_; MI.k[n].h = th_; MI.k[n].tw = strchr(t, '*') != NULL; MI.k[n].pt = strchr(t, '#') ? 1 : strchr(t, '~') ? 2 : strchr(t, '^') ? 3 : 0; { const char *z = strchr(t, '%'); unsigned rgb = 0; MI.k[n].sil = z && sscanf(z + 1, "%6x", &rgb) == 1; for (int j = 0; j < 3; j++) MI.k[n].rgb[j] = powf((float)(rgb >> (16 - 8 * j) & 255) / 255.f, 2.2f); } memcpy(MI.k[n].c, c3, sizeof c3); n++; }
-    for (int i = 0; i < n; i++) MI.k[i].cat = mv_cat(MI.k[i].k, MI.k[i].m); mv_init();
-    MI.nk = n; MI.on = uv || MI.log; LOG("[bot] items: %d kinds on the map%s", n, uv ? "" : " (no DM_BOT_ITEMS_UV: only logged)");
+    for (int i = 0; i < n; i++) MI.k[i].cat = mv_cat(MI.k[i].k, MI.k[i].m); MI.nk = n; mv_init();   // (the kinds first: what is hidden is set on them; the other way round the saved choices did nothing until a button was touched)
+    MI.on = uv || MI.log; LOG("[bot] items: %d kinds on the map%s", n, uv ? "" : " (no DM_BOT_ITEMS_UV: only logged)");
 }
 static int mp_on_now(uint64_t now); static const float *mp_uv(void); static int mp_live(void); static void mp_way(float *w);   // DM_BOT_PLAN, below
 static void *mi_look(void *x) {
@@ -93,16 +94,16 @@ static uint32_t mi_hash(const tex_t *t) {   // of its storage (at most 87 KB: a 
 //   DM_BOT_ITEMS_CATS=icon kind:kinds|...   the buttons along the bottom: which kinds each shows or hides (a-b,c; m: the machines), with that kind's icon on it
 const char *vkb_game_dir(void);   // front_bot.inc
 #define MU_N 10
-static struct { _Atomic int still, s; int loaded, drag, ag, ev, dc; float as, P[2], C[2], r[4], z; uint64_t f; } MV = {.still = 1, .s = 300, .ag = -1, .ev = -1};   // s: the slider, 0..1000; r: the turn alone
+static struct { _Atomic int still, s; int loaded, had, nw, drag, ag, ev, dc; float as, P[2], C[2], r[4], z; uint64_t f; } MV = {.still = 1, .s = 300, .ag = -1, .ev = -1};   // s: the slider, 0..1000; r: the turn alone
 static struct { char t; int ic[3], open, size, hit; double at, press, hat; } g_mc[MU_N]; static int g_nmc;   // the buttons: open since at; size: its own slider (500: as they are); hit: the cell pressed last
 static uint32_t g_mhid[160]; static int g_nmhid;   // what is hidden, by its icon's hash
 static double mv_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
 static int mv_hid(uint32_t h) { for (int i = 0; i < g_nmhid; i++) if (g_mhid[i] == h) return 1; return 0; }
 static void mv_hide(uint32_t h, int on) { int i = 0; while (i < g_nmhid && g_mhid[i] != h) i++; if (on && i == g_nmhid && i < 160) g_mhid[g_nmhid++] = h; else if (!on && i < g_nmhid) g_mhid[i] = g_mhid[--g_nmhid]; for (int q = 0; q < MI.nk; q++) if (MI.k[q].hash == h) MI.k[q].off = on; }
 static float mv_size(int c) { return c < 0 || c >= g_nmc ? 1 : powf(2.8f, (float)(g_mc[c].size - 500) / 500.f); }
-static void mv_load(void) { if (MV.loaded) return; MV.loaded = 1; char p[700], l[64]; snprintf(p, sizeof p, "%s/map_view.txt", vkb_game_dir()); FILE *f = fopen(p, "r"); int a; unsigned h; if (!f) return; g_nmhid = 0;
-    while (fgets(l, sizeof l, f)) { char c; if (sscanf(l, "still=%d", &a) == 1) MV.still = a != 0; else if (sscanf(l, "zoom=%d", &a) == 1) MV.s = a < 0 ? 0 : a > 1000 ? 1000 : a; else if (sscanf(l, "size %c=%d", &c, &a) == 2) { for (int i = 0; i < g_nmc; i++) if (g_mc[i].t == c) g_mc[i].size = a < 0 ? 0 : a > 1000 ? 1000 : a; } else if (sscanf(l, "hide=%x", &h) == 1 && g_nmhid < 160) g_mhid[g_nmhid++] = h; } fclose(f); }
-static void mv_save(void) { char p[700]; snprintf(p, sizeof p, "%s/map_view.txt", vkb_game_dir()); FILE *f = fopen(p, "w"); if (!f) return; fprintf(f, "still=%d\nzoom=%d\n", MV.still, MV.s); for (int i = 0; i < g_nmc; i++) fprintf(f, "size %c=%d\n", g_mc[i].t, g_mc[i].size); for (int i = 0; i < g_nmhid; i++) fprintf(f, "hide=%x\n", g_mhid[i]); fclose(f); }
+static void mv_load(void) { if (MV.loaded) return; MV.loaded = 1; char p[700], l[64]; snprintf(p, sizeof p, "%s/map_view.txt", vkb_game_dir()); FILE *f = fopen(p, "r"); int a; unsigned h; if (!f) return; g_nmhid = 0; MV.had = 1;
+    while (fgets(l, sizeof l, f)) { char c; if (sscanf(l, "still=%d", &a) == 1) MV.still = a != 0; else if (sscanf(l, "new=%d", &a) == 1) MV.nw = a; else if (sscanf(l, "zoom=%d", &a) == 1) MV.s = a < 0 ? 0 : a > 1000 ? 1000 : a; else if (sscanf(l, "size %c=%d", &c, &a) == 2) { for (int i = 0; i < g_nmc; i++) if (g_mc[i].t == c) g_mc[i].size = a < 0 ? 0 : a > 1000 ? 1000 : a; } else if (sscanf(l, "hide=%x", &h) == 1 && g_nmhid < 160) g_mhid[g_nmhid++] = h; } fclose(f); }
+static void mv_save(void) { char p[700]; snprintf(p, sizeof p, "%s/map_view.txt", vkb_game_dir()); FILE *f = fopen(p, "w"); if (!f) return; fprintf(f, "still=%d\nzoom=%d\nnew=1\n", MV.still, MV.s); for (int i = 0; i < g_nmc; i++) fprintf(f, "size %c=%d\n", g_mc[i].t, g_mc[i].size); for (int i = 0; i < g_nmhid; i++) fprintf(f, "hide=%x\n", g_mhid[i]); fclose(f); }
 static int mv_cat(int k, int m) {   // the button a kind belongs to (-1: none, always shown)
     const char *e = getenv("DM_BOT_ITEMS_CATS"); char b[400], *sv = NULL, *s2 = NULL; int n = 0; snprintf(b, sizeof b, "%s", e ? e : "");
     for (char *t = strtok_r(b, "|", &sv); t && n < MU_N; t = strtok_r(NULL, "|", &sv), n++) { char *c = strchr(t, ':'); if (!c) continue; for (char *q = strtok_r(c + 1, ",", &s2); q; q = strtok_r(NULL, ",", &s2)) { int a, z; if (*q == 'm' || *q == 'r') { if (m == (*q == 'm' ? 1 : 2)) return n; continue; } if (m) continue; int g = sscanf(q, "%d-%d", &a, &z); if (g == 1) z = a; if (g >= 1 && k >= a && k <= z) return n; } }
@@ -110,7 +111,10 @@ static int mv_cat(int k, int m) {   // the button a kind belongs to (-1: none, a
 static void mv_init(void) {
     const char *e = getenv("DM_BOT_ITEMS_CATS"); char b[400], *sv = NULL; snprintf(b, sizeof b, "%s", e ? e : ""); int n = 0, ev = -1;
     for (char *t = strtok_r(b, "|", &sv); t && n < MU_N; t = strtok_r(NULL, "|", &sv)) { if (g_mc[n].t != *t) { memset(&g_mc[n], 0, sizeof g_mc[n]); g_mc[n].t = *t; char *z = strchr(t, '/'); g_mc[n].ic[0] = -1; if (z) sscanf(z, "/%d/%d/%d", g_mc[n].ic, g_mc[n].ic + 1, g_mc[n].ic + 2); char *q = strchr(t, '='); g_mc[n].size = q ? atoi(q + 1) : 500; g_mc[n].hit = -1; } if (*t == 'e') ev = n; n++; }
-    g_nmc = n; MV.ev = ev; mv_load(); for (int q = 0; q < MI.nk; q++) MI.k[q].off = mv_hid(MI.k[q].hash);
+    g_nmc = n; MV.ev = ev; mv_load();
+    if (MV.had && !MV.nw && (e = getenv("DM_BOT_ITEMS_NEW")) && *e) { char l[200]; snprintf(l, sizeof l, "%s", e); sv = NULL; for (char *t = strtok_r(l, ",", &sv); t; t = strtok_r(NULL, ",", &sv)) for (int q = 0, k = atoi(t); q < MI.nk; q++) { if (MI.k[q].m || MI.k[q].k != k || mv_hid(MI.k[q].hash)) continue;   // DM_BOT_ITEMS_NEW=k,...: kinds shown only since choices were first saved: hidden like the rest of their button where most of it is
+        int c = mv_cat(k, 0), hd = 0, sh = 0; for (int z = 0; z < MI.nk; z++) if (!MI.k[z].m && mv_cat(MI.k[z].k, 0) == c) { if (mv_hid(MI.k[z].hash)) hd++; else sh++; } if (hd > sh) mv_hide(MI.k[q].hash, 1); } MV.nw = 1; }
+    for (int q = 0; q < MI.nk; q++) MI.k[q].off = mv_hid(MI.k[q].hash);
     e = getenv("DM_BOT_ITEMS_ARROW"); MV.ag = -1; if (e && sscanf(e, "%d,%f", &MV.ag, &MV.as) != 2) MV.ag = -1; }
 // the frame's view, from the island's record m (the game's, y up) and its rectangle on the game's picture
 static float g_mvz = 1;   // DM_BOT_PLAN_ZOOM: this much closer on our own maps, over the whole slider (12-23, the user: )
@@ -139,12 +143,12 @@ static int mu_there(int c) { return !mp_live() || atomic_load(&g_presents) < g_m
 static float mu_chip_x(int i) { int n = 0, b = 0; for (int j = 0; j < g_nmc; j++) if (mu_there(j)) { n++; b += j < i; } return mu_there(i) ? (1240.f - (float)(n * (MU_CW + MU_CG) - MU_CG)) / 2 + (float)(b * (MU_CW + MU_CG)) : -4000; }
 static int mu_cells(int c, int *o) {   // a bubble's cells: each picture once (a kind's index; -1: the events' mark); the first cell, all of them on or off, is not counted
     int n = 0; if (c == MV.ev) { o[0] = -1; return 1; }
-    for (int q = 0; q < MI.nk && n < 60; q++) { if (MI.k[q].cat != c || !MI.k[q].im || (MI.k[q].m == 2 && !MI.k[q].seen)) continue; int d = 0; for (int j = 0; j < n && !d; j++) d = MI.k[o[j]].hash == MI.k[q].hash; if (!d) o[n++] = q; } return n; }
+    for (int q = 0; q < MI.nk && n < 90; q++) { if (MI.k[q].cat != c || !MI.k[q].im || (MI.k[q].m == 2 && !MI.k[q].seen)) continue; int d = 0; for (int j = 0; j < n && !d; j++) d = MI.k[o[j]].hash == MI.k[q].hash; if (!d) o[n++] = q; } return n; }
 static float mi_clock(void) { return (float)fmod(mv_now(), 64.0); }   // the patches' streaks
 static uint32_t mu_hash(int q) { return q < 0 ? 1u : MI.k[q].hash; }
-typedef struct { float x, y, w, h, ax; int n, cols, o[60]; } mu_pan;
+typedef struct { float x, y, w, h, ax; int n, cols, o[90]; } mu_pan;
 static void mu_panel(int c, mu_pan *p) {   // where a button's bubble opens
-    p->n = mu_cells(c, p->o); int k = p->n + 1, cols = 4; while (cols < 8 && cols * (cols * 5 / 8) < k) cols++; if (k < cols) cols = k < 4 ? 4 : k; p->cols = cols; int rows = (k + cols - 1) / cols;
+    p->n = mu_cells(c, p->o); int k = p->n + 1, cols = 4; while (cols < 10 && cols * (cols * 5 / 8) < k) cols++; if (k < cols) cols = k < 4 ? 4 : k; p->cols = cols; int rows = (k + cols - 1) / cols;
     p->w = (float)(cols * MU_CELL + 2 * MU_PAD); p->h = (float)(rows * MU_CELL + MU_ROW + 2 * MU_PAD); p->ax = mu_chip_x(c) + MU_CW / 2.f; p->x = p->ax - p->w / 2; if (p->x > 1224 - p->w) p->x = 1224 - p->w; if (p->x < 108) p->x = 108; p->y = MU_CY - 30 - p->h; }
 static void mu_open(int c, int on) { if (g_mc[c].open == on) return; g_mc[c].open = on; g_mc[c].at = mv_now(); g_mc[c].hit = -1; }
 int vkb_map_touch(int act, float fx, float fy) {   // a finger on the lower screen (0 down, 1 moved, 2 up; fractions from the top left); 1: the map's own controls took it
@@ -152,7 +156,7 @@ int vkb_map_touch(int act, float fx, float fy) {   // a finger on the lower scre
     if (act == 0) { MV.drag = 0; int o = -1; for (int i = 0; i < g_nmc; i++) if (g_mc[i].open) o = i; if (o >= 0) mu_panel(o, &p);
         if (o >= 0 && x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h + 10) { MV.drag = 2; int cx = (int)((x - p.x - MU_PAD) / MU_CELL), cy = (int)((y - p.y - MU_PAD) / MU_CELL), k = cy * p.cols + cx;
             if (y > p.y + p.h - MU_PAD - MU_ROW) { MV.drag = 4; MV.dc = o; } else if (x >= p.x + MU_PAD && y >= p.y + MU_PAD && cx < p.cols && k <= p.n) { g_mc[o].hit = k; g_mc[o].hat = mv_now();
-                if (k) mv_hide(mu_hash(p.o[k - 1]), !mv_hid(mu_hash(p.o[k - 1]))); else { int any = 0; for (int i = 0; i < p.n; i++) any |= !mv_hid(mu_hash(p.o[i])); for (int i = 0; i < p.n; i++) mv_hide(mu_hash(p.o[i]), any); } } }
+                if (k) mv_hide(mu_hash(p.o[k - 1]), !mv_hid(mu_hash(p.o[k - 1]))); else { int any = 0; for (int i = 0; i < p.n; i++) any |= !mv_hid(mu_hash(p.o[i])); for (int i = 0; i < p.n; i++) mv_hide(mu_hash(p.o[i]), any); if (o != MV.ev) for (int q = 0; q < MI.nk; q++) if (MI.k[q].cat == o) mv_hide(MI.k[q].hash, any);   /* (also those whose picture the game has not loaded yet) */ } } }
         else if (x < MU_SX + MU_SW + 14 && y > MU_SY - 14 && y < MU_SY + MU_SH + 24) MV.drag = 1; else if (x < MU_SX + MU_SW + 26 && y > MU_BY - 20 && y <= MU_SY - 14) { MV.drag = 2; MV.still = !MV.still; }
         else { int h = -1; if (y > MU_CY - 14) for (int i = 0; i < g_nmc; i++) if (x >= mu_chip_x(i) - MU_CG / 2 && x < mu_chip_x(i) + MU_CW + MU_CG / 2) h = i;
             if (h >= 0) { g_mc[h].press = mv_now(); int was = g_mc[h].open; for (int i = 0; i < g_nmc; i++) mu_open(i, i == h && !was); MV.drag = 2; } else if (o >= 0) { mu_open(o, 0); MV.drag = 2; } } }
@@ -202,7 +206,7 @@ static uint32_t mi_sh(uint64_t serial) { tex_t t; int ok = 0; pthread_mutex_lock
 static struct { int n, sl[512], k[512]; float p[512][3]; uint8_t bit[1024]; uint64_t f; } WH;   // DM_BOT_ITEMS_WHERE (a test's): which textures the game draws AT an item's place, so which picture is whose
 static struct { uint32_t id; int k, nt, last; float p[3]; struct { uint64_t s; int n; } t[4]; } WS[512]; static uint64_t g_wh_base, g_wh_st;   // by slot
 static void mi_where_set(const mi_slot *s, int n, uint64_t now) {
-    static float lm[3]; static int still; if (!getenv("DM_BOT_ITEMS_WHERE")) return; still = hypotf(MI.me[0] - lm[0], MI.me[2] - lm[2]) < 0.02f ? still + 1 : 0; memcpy(lm, MI.me, 12); WH.f = now; WH.n = 0; if (still < 12) return;   // (a moving view: the draws' numbers may be a later frame's)
+    static float lm[3]; static int still; if (!getenv("DM_BOT_ITEMS_WHERE")) return; still = hypotf(MI.me[0] - lm[0], MI.me[2] - lm[2]) < 0.02f ? still + 1 : 0; memcpy(lm, MI.me, 12); WH.f = now; WH.n = 0; (void)still;   // (what lies still is drawn at the same place from everywhere; the votes sort out the rest)
     memset(WH.bit, 0, sizeof WH.bit); for (int j = 0; j < n && WH.n < 512; j++) { if (*(uint32_t *)(s[j].h + MI.id) >> 28 != 6 || (s[j].p[0] == 0 && s[j].p[2] == 0)) continue; WH.k[WH.n] = *(int *)(s[j].h + MI.kind); memcpy(WH.p[WH.n], s[j].p, 12); WH.sl[WH.n++] = j; if (j < 512 && (WS[j].id != *(uint32_t *)(s[j].h + MI.id) || WS[j].k != *(int *)(s[j].h + MI.kind) || fabsf(WS[j].p[0] - s[j].p[0]) > 0.3f)) { memset(&WS[j], 0, sizeof WS[j]); WS[j].id = *(uint32_t *)(s[j].h + MI.id); WS[j].k = *(int *)(s[j].h + MI.kind); memcpy(WS[j].p, s[j].p, 12); } int x = (int)floorf(s[j].p[0]); for (int d = -1; d < 2; d++) WH.bit[((unsigned)(x + d) & 8191) >> 3] |= (uint8_t)(1 << ((x + d) & 7)); }
 }
 static void mi_where(const char *key, const tc_stage *t, uint32_t bi) {
@@ -211,7 +215,7 @@ static void mi_where(const char *key, const tc_stage *t, uint32_t bi) {
     if (nl < 40) { nl++; LOG("[bot] where: draw %.8s inst %u buffer %llu hit %d by %d", key, bi, (unsigned long long)u->size, hit, how); }
     if (hit >= 0 && t->n && t->e[0].v && t->e[0].v->w == 256 && (!strncmp(key, "d82b2516", 8) || !strncmp(key, "078cc1ba", 8))) for (int q = 0; q < WH.n; q++) if (WH.sl[q] < 512 && fabsf(WH.p[q][0] - WH.p[hit][0]) < 0.3f && fabsf(WH.p[q][2] - WH.p[hit][2]) < 0.3f) { int j = WH.sl[q], g = 0; uint64_t x = t->e[0].v->serial; while (g < WS[j].nt && WS[j].t[g].s != x) g++; if (g == 4) continue; if (g == WS[j].nt) { WS[j].nt++; WS[j].t[g].s = x; WS[j].t[g].n = 0; } WS[j].t[g].n++; WS[j].last = (int)WH.f; }
     if (hit >= 0) for (int e = 0; e < t->n && e < 8; e++) { const vtex *x = t->e[e].v; if (!x || x->w < 48 || x->h < 48) continue; int j = 0; while (j < nv && (v[j].s != x->serial || v[j].k != WH.k[hit])) j++; if (j == nv) { if (nv == 4096) continue; v[nv].k = WH.k[hit]; v[nv].s = x->serial; v[nv].w = (int)x->w; v[nv].h = (int)x->h; v[nv].n = 0; snprintf(v[nv].f, 9, "%s", key); nv++; if (nv < 6) LOG("[bot] where: first found by %d", how); } v[j].n++; }
-    if (WH.f >= at + 900) { at = WH.f; for (int j = 0; j < 512; j++) if (WS[j].id) { char o[900]; int p = 0; o[0] = 0; for (int g = 0; g < WS[j].nt; g++) p += snprintf(o + p, sizeof o - (size_t)p, " %08xx%d", mi_sh(WS[j].t[g].s), WS[j].t[g].n); uint32_t w[0x160 / 4]; if (mi_rd(g_wh_base + (uint64_t)j * g_wh_st, w, sizeof w)) { p += snprintf(o + p, sizeof o - (size_t)p, " |"); for (int g = 4; g < (int)(sizeof w / 4) && p < 860; g++) p += snprintf(o + p, sizeof o - (size_t)p, " %x", w[g]); }
+    if (WH.f >= at + 240) { at = WH.f; for (int j = 0; j < 512; j++) if (WS[j].id) { char o[900]; int p = 0; o[0] = 0; for (int g = 0; g < WS[j].nt; g++) p += snprintf(o + p, sizeof o - (size_t)p, " %08xx%d", mi_sh(WS[j].t[g].s), WS[j].t[g].n); uint32_t w[0x160 / 4]; if (mi_rd(g_wh_base + (uint64_t)j * g_wh_st, w, sizeof w)) { p += snprintf(o + p, sizeof o - (size_t)p, " |"); for (int g = 4; g < (int)(sizeof w / 4) && p < 860; g++) p += snprintf(o + p, sizeof o - (size_t)p, " %x", w[g]); }
             LOG("[bot] whslot %d id %x kind %d at %.1f %.1f %.1f last %d now %d:%s", j, WS[j].id, WS[j].k, WS[j].p[0], WS[j].p[1], WS[j].p[2], WS[j].last, (int)WH.f, o); } for (int k = 0; k < 256; k++) { char o[700]; int p = 0; for (int j = 0; j < nv && p < 620; j++) if (v[j].k == k) p += snprintf(o + p, sizeof o - (size_t)p, " %08x@%dx%d#%llu(%s)x%d", mi_sh(v[j].s), v[j].w, v[j].h, (unsigned long long)v[j].s, v[j].f, v[j].n); if (p) LOG("[bot] where: kind %d:%s", k, o); } }
 }
 static void mi_live(const tc_stage *t) {   // a machine's symbol as the game draws it on its own markers: its colour is the draw's (its 224 bytes' 12th row), and the map takes it over
@@ -338,9 +342,10 @@ static int mf_put(mi_slot *s, int max) { int n = 0; if (!MF.on) return 0; for (i
 static void mi_draw(VkCommandBuffer c, int i, vtex *u, VkImageView uv, uint64_t now) {
     if (!MI.on || MI.m_f != now) return; uint64_t mbase = mi_base(&MI.a[1], now), base = mi_base(&MI.a[0], now), st = MI.a[0].stride; int n = atomic_load(&MI.a[0].n); if (MI.log) mi_dump();
     if (!base) { if (!mp_on_now(now)) return; n = 0; }   // (a fight without things lying about: its riders and foes all the same)
-    static mi_slot s[MI_N + 256]; static struct iovec l[1024], r[1024]; uint64_t want = vkb_main_base() + MI.a[0].vt; const char *sheet_as;
-    for (int o = 0; o < n; o += 512) { int m = n - o < 512 ? n - o : 512; for (int j = 0; j < m; j++) { uint64_t a = base + (uint64_t)(o + j) * st; l[2 * j] = (struct iovec){s[o + j].h, 0x48}; r[2 * j] = (struct iovec){(void *)(uintptr_t)a, 0x48}; l[2 * j + 1] = (struct iovec){s[o + j].p, 12}; r[2 * j + 1] = (struct iovec){(void *)(uintptr_t)(a + MI.pos), 12}; }
-        if (process_vm_readv(getpid(), l, (unsigned long)m * 2, r, (unsigned long)m * 2, 0) != (ssize_t)m * (0x48 + 12)) { atomic_store(&MI.a[0].base, 0); return; } }
+    static mi_slot s[MI_N + 256]; static struct iovec l[1024], r[1024]; const int part = 256, w3 = MI.live ? 4 : 2; uint64_t want = vkb_main_base() + MI.a[0].vt; const char *sheet_as;
+    for (int o = 0; o < n; o += part) { int m = n - o < part ? n - o : part; for (int j = 0; j < m; j++) { uint64_t a = base + (uint64_t)(o + j) * st; l[w3 * j] = (struct iovec){s[o + j].h, 0x48}; r[w3 * j] = (struct iovec){(void *)(uintptr_t)a, 0x48}; l[w3 * j + 1] = (struct iovec){s[o + j].p, 12}; r[w3 * j + 1] = (struct iovec){(void *)(uintptr_t)(a + MI.pos), 12}; if (MI.live) { l[4 * j + 2] = (struct iovec){&s[o + j].out, 4}; r[4 * j + 2] = (struct iovec){(void *)(uintptr_t)(a + MI.out), 4}; l[4 * j + 3] = (struct iovec){&s[o + j].now, 4}; r[4 * j + 3] = (struct iovec){(void *)(uintptr_t)(a + MI.know), 4}; } }
+        if (process_vm_readv(getpid(), l, (unsigned long)(m * w3), r, (unsigned long)(m * w3), 0) != (ssize_t)m * (0x48 + 12 + (MI.live ? 8 : 0))) { atomic_store(&MI.a[0].base, 0); return; } }
+    if (MI.live) for (int j = 0; j < n; j++) { memcpy(s[j].h + MI.kind, &s[j].now, 4); if (!s[j].out) s[j].p[0] = s[j].p[1] = s[j].p[2] = 0; }   // (made, but not out in the city: a box waiting in the sky for its rain, a thing just taken. A place is used again for the next thing, whose kind the first word keeps not: 12-25, the user: )
     if (n && (*(uint64_t *)s[0].h != want || *(uint64_t *)s[n - 1].h != want)) { atomic_store(&MI.a[0].base, 0); LOG("[bot] items: the array went"); return; }
     if (mp_on_now(now) && n <= 800) n += mf_put(s + n, MF_L);   // the living foes, as things lying about
     int nm = 0; if (mbase) { int c2 = atomic_load(&MI.a[1].n); uint64_t mw = vkb_main_base() + MI.a[1].vt; for (int j = 0; j < c2 && nm < 256; j++) {   // the machines nobody rides, after the items
@@ -360,6 +365,9 @@ static void mi_draw(VkCommandBuffer c, int i, vtex *u, VkImageView uv, uint64_t 
         int k = atoi(sheet_as + 1); struct iovec l1 = {&k, 4}, r1 = {(void *)(uintptr_t)(base + (uint64_t)j * st + MI.kind), 4}; process_vm_writev(getpid(), &l1, 1, &r1, 1, 0); snprintf(last, sizeof last, "%s", sheet_as); LOG("[bot] items: slot %d, kind %u, becomes %d", j, kd, k); break; } }
     else if (MI.log && mbase && sheet_as && (sheet_as = getenv("DM_BOT_ITEMS_AS")) && *sheet_as) { int k0 = atoi(sheet_as), i = 0; for (int j = 0; j < atomic_load(&MI.a[1].n) && i < 4; j++) { uint64_t en = mbase + (uint64_t)j * MI.a[1].stride, pt = 0; uint32_t bz = 1, id = 0; if (!mi_rd(en + MI.mptr, &pt, 8) || !pt || !mi_rd(en + MI.mbusy, &bz, 4) || bz || !mi_rd(pt + MI.mid, &id, 4) || id >> 28 != 1) continue;
         int k = k0 + i++; struct iovec l1 = {&k, 4}, r1 = {(void *)(uintptr_t)(pt + MI.mkind), 4}; process_vm_writev(getpid(), &l1, 1, &r1, 1, 0); } }
+    if (MI.log && MI.have_me && now % 6 == 0) { const char *e = getenv("DM_BOT_ITEMS_SEEK"); int sk = -1, sf = -1; unsigned long long so = 0; if (e && sscanf(e, "%d,%d,%llx", &sk, &sf, &so) == 3) {   // DM_BOT_ITEMS_SEEK=kind,f,off (a test's; kind -1: any, -2: those without a picture): the way to the nearest of a kind whose word at off is not 0 (f 1) or is (f 0; -1: either), for a script that steers
+        float bd = 1e9f, an = 0, by = 0; int bj = -1; for (int j = 0; j < n; j++) { if (*(uint32_t *)(s[j].h + MI.id) >> 28 != 6 || (sk >= 0 && *(int32_t *)(s[j].h + MI.kind) != sk) || (s[j].p[0] == 0 && s[j].p[2] == 0)) continue; uint32_t w0 = 0; if (sf >= 0 && (!mi_rd(base + (uint64_t)j * st + so, &w0, 4) || (w0 != 0) != sf)) continue; if (sk == -2) { int q = 0, kd = *(int32_t *)(s[j].h + MI.kind); while (q < MI.nk && (MI.k[q].m || kd < MI.k[q].k || kd > MI.k[q].k2)) q++; if (q < MI.nk) continue; } float x = s[j].p[0] - MI.me[0], z = s[j].p[2] - MI.me[2], d = hypotf(x, z), dy = s[j].p[1] - MI.me[1]; if (d < 6 || fabsf(dy) > 14 || d >= bd) continue;
+            float u = MI.uv[0] * x + MI.uv[1] * z, v = MI.uv[3] * x + MI.uv[4] * z; bd = d; bj = j; by = dy; an = atan2f(MI.m[0] * u + MI.m[1] * v, MI.m[4] * u + MI.m[5] * v) * 57.29578f; } if (bj >= 0) LOG("[bot] seek: slot %d deg %d dist %d up %d kind %d", bj, (int)an, (int)bd, (int)by, *(int32_t *)(s[bj].h + MI.kind)); } }
     if (MI.log) { g_wh_base = base; g_wh_st = st; mi_where_set(s, n, now); mi_took(s, n, now); mi_bring(base, mbase, st, s, n, now); }
     if (mp_on_now(now) && now % 30 == 0) for (int j = 0; j < n + nm + nr; j++) { int m2 = j < n ? 0 : j < n + nm ? 1 : 2, kd = *(int32_t *)(s[j].h + MI.kind); if (*(uint32_t *)(s[j].h + MI.id) >> 28 != (m2 == 2 ? 2 : m2 ? 1 : 6) || (s[j].p[0] == 0 && s[j].p[2] == 0)) continue; for (int q = 0; q < MI.nk; q++) if (MI.k[q].m == m2 && kd >= MI.k[q].k && kd <= MI.k[q].k2 && MI.k[q].cat >= 0) { g_mcs[MI.k[q].cat] = now; break; } }
     if (!mi_pipe()) return; mi_icons(c, now); int sheet = MI.log && mi_sheet(u, 0); c = cb(); if (!c) return;
