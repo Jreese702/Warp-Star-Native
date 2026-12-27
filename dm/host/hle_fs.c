@@ -871,7 +871,7 @@ HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", "fsp-srv → pread(2)", 
     size_t got = 0; int reprep = 0, fd = (int)h; int64_t base = 0;
     if (IMG_H(h)) {   // an image entry: read the image's descriptor at the entry's offset, never past its end
         const img_ent *x = &g_mnt[IMG_M(h)].img->e[IMG_K(h)];
-        fd = g_mnt[IMG_M(h)].img->fd; base = g_mnt[IMG_M(h)].img->base + (int64_t)x->a;
+        fd = romfs_image_at(g_mnt[IMG_M(h)].img, x, &base);
         sz = off < 0 || (uint64_t)off >= x->b ? 0 : (size_t)(x->b - off) < sz ? (size_t)(x->b - off) : sz;
     }
     uint64_t rd_t0 = g_fslog ? now_ns() : 0;   // DM_FSLOG (12-14): each read's time, last column (ms), to tie stutter frames to slow reads

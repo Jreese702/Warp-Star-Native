@@ -12,12 +12,14 @@ typedef struct { uint64_t a, b; uint32_t name; uint16_t nlen; uint8_t type, flag
 _Static_assert(sizeof(img_ent) == 24, "RomFS image entry layout");
 #define IMG_ENT_DAMAGED 1    // in the image: this file failed the NCA's hash check and was written as read (nx_extract --allow-damaged)
 #define IMG_ENT_REPORTED 2   // in memory only: the host has named this damaged file in its log
+#define IMG_ENT_DUMP 4       // in the image: this file's bytes are not here but in the player's own dump, as they are: a = the offset in DM_ROMFS_DUMP's file
+                             // (Warp Star Native's Prepare, dm/android/prep/warp_prep.py: most of a NUP is stored plain, so 19 GB need no second copy)
 // base: where the image starts in fd's file, 0 for an image file of its own; an Android game app's image is a stored entry of its APK, or a file the player picked,
 // each handed over as an open descriptor (romfs_image_spec)
-typedef struct { int fd; uint64_t n, damaged; img_ent *e; const char *names; int64_t base; } romfs_img;
+typedef struct { int fd; uint64_t n, damaged; img_ent *e; const char *names; int64_t base; int dump; int64_t dump_base; } romfs_img;   // dump: the player's dump, -1 without one
 
 static void romfs_image_close(romfs_img *m) {
-    if (m) { close(m->fd); free(m->e); free(m); }
+    if (m) { close(m->fd); if (m->dump >= 0) close(m->dump); free(m->e); free(m); }
 }
 static int romfs_image_read(int fd, void *buf, size_t size, off_t off) {
     size_t got = 0;
@@ -49,6 +51,11 @@ static inline int romfs_image_named(const char *path) {   // inline: a file that
     if (romfs_image_spec(path, &fd, &off, &len)) return 1;
     return !stat(path, &st) && S_ISREG(st.st_mode);
 }
+// Where an entry's bytes are: the descriptor, and the entry's first byte in it
+static inline int romfs_image_at(const romfs_img *m, const img_ent *x, int64_t *base) {
+    if (x->flags & IMG_ENT_DUMP) { *base = m->dump_base + (int64_t)x->a; return m->dump; }
+    *base = m->base + (int64_t)x->a; return m->fd;
+}
 // NULL for an incomplete or invalid image (errno EINVAL), an I/O error, or allocation failure. The caller owns the descriptor and index on success.
 static romfs_img *romfs_image_open(const char *path) {
     int sfd; int64_t base = 0, len = -1; struct stat st; uint8_t h[32]; romfs_img *m = NULL; uint64_t ioff, isz, n, size;
@@ -63,7 +70,14 @@ static romfs_img *romfs_image_open(const char *path) {
     memcpy(&ioff, h + 8, 8); memcpy(&isz, h + 16, 8); memcpy(&n, h + 24, 8);
     if (!n || n > UINT32_MAX || ioff < sizeof h || ioff > size || isz != size - ioff || isz > SIZE_MAX || n > isz / sizeof(img_ent)) goto bad;
     if (!(m = calloc(1, sizeof *m))) goto bad;
-    m->fd = fd; m->base = base;
+    m->fd = fd; m->base = base; m->dump = -1;
+    int64_t dlen = 0; const char *ds = getenv("DM_ROMFS_DUMP");   // a path, or an open descriptor's part as DM_ROMFS may be
+    if (ds && *ds) {
+        int dfd; struct stat dt; dlen = -1;
+        m->dump = romfs_image_spec(ds, &dfd, &m->dump_base, &dlen) ? fcntl(dfd, F_DUPFD_CLOEXEC, 0) : open(ds, O_RDONLY | O_CLOEXEC);
+        if (m->dump < 0 || fstat(m->dump, &dt)) goto bad;
+        if (dlen < 0) dlen = (int64_t)dt.st_size;
+    }
     if (!(m->e = malloc((size_t)isz)) || !romfs_image_read(fd, m->e, (size_t)isz, (off_t)(base + (int64_t)ioff))) goto bad;
     m->n = n; m->names = (const char *)m->e + n * sizeof(img_ent);
     uint64_t pool = isz - n * sizeof(img_ent), next_child = 1;
@@ -71,11 +85,12 @@ static romfs_img *romfs_image_open(const char *path) {
     if (m->e[0].type || m->e[0].nlen) goto bad;
     for (uint64_t k = 0; k < n; k++) {
         const img_ent *x = &m->e[k];
-        if ((uint64_t)x->name + x->nlen > pool || x->type > 1 || x->flags > (x->type ? IMG_ENT_DAMAGED : 0)) goto bad;
-        m->damaged += x->flags;
+        if ((uint64_t)x->name + x->nlen > pool || x->type > 1 || (x->flags != 0 && !(x->type && (x->flags == IMG_ENT_DAMAGED || x->flags == IMG_ENT_DUMP)))) goto bad;
+        m->damaged += x->flags == IMG_ENT_DAMAGED;
         const char *name = m->names + x->name;
         if (k && (!x->nlen || x->nlen > 0x300 || memchr(name, 0, x->nlen) || memchr(name, '/', x->nlen) || (x->nlen == 1 && name[0] == '.') || (x->nlen == 2 && !memcmp(name, "..", 2)))) goto bad;
-        if (x->type) { if (x->a < sizeof h || x->a > ioff || x->b > ioff - x->a) goto bad; }
+        if (x->flags == IMG_ENT_DUMP) { if (m->dump < 0 || x->a > (uint64_t)dlen || x->b > (uint64_t)dlen - x->a) goto bad; }   // no dump given, or a shorter one
+        else if (x->type) { if (x->a < sizeof h || x->a > ioff || x->b > ioff - x->a) goto bad; }
         else {
             // Breadth-first child runs partition entries 1..n-1; reject cycles, aliases and unreachable entries.
             if (x->a != next_child || x->a <= k || x->a > n || x->b > n - x->a) goto bad;

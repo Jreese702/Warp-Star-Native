@@ -1,5 +1,5 @@
 // The start screen of an app named for one game (build_apk.py --autoplay; Launcher.java): "Warp Star Native". One look at what is ready and what is missing, and Play.
-//   Import files: Android's own file picker, any of the files at once; each is known by its first bytes (WarpImport.java). The game pack is unpacked into games/<title ID>/;
+//   Import: Android's own file picker; a .nup is prepared on the device (WarpPrepare.java), the rest is what a computer made, any of the files at once; each is known by its first bytes (WarpImport.java). The game pack is unpacked into games/<title ID>/;
 //   RomFS.img is read where it lies (no second 20 GB); Lossless.dll is copied beside env.txt for the frame generation (front_fg.inc).
 //   Quick start: offered once the game's files are there. The next opening goes straight into the game (Launcher.autoplay). The way back here: the game's own ≡ menu, the
 //   icon's long-press shortcut, or opening the app again within 20 s of a quick start that did not stay up.
@@ -36,7 +36,13 @@ final class WarpHome {
     static final int BERRY = 0xFF8F1D58, INK = 0xFF43102C, SOFT = 0xFF85486A, GOLD = 0xFFFFD93B, GOLD_EDGE = 0xFFC77A12, CARD = 0xFFFFF8FB, CREAM = 0xFFFFF3C9, WELL = 0xFFFCE3EE;
     final Launcher l; final WarpImport imp;
     Sky sky; LinearLayout card; TextView step; ProgressBar bar; View first;
-    WarpHome(Launcher l) { this.l = l; imp = new WarpImport(this); }
+    final Runnable tick = new Runnable() { public void run() { progress(); } };
+    WarpHome(Launcher l) { this.l = l; imp = new WarpImport(this); WarpPrepare.home = this; }
+    void prepared(final String bad) {   // WarpPrepare's end, from its thread: null done, "" cancelled
+        l.ui.post(new Runnable() { public void run() {
+            if (l.isFinishing() || l.isDestroyed()) return; if (l.game == null) show();
+            if (bad == null) l.toast("Your game is ready"); else if (!bad.isEmpty()) dialog("Preparing the game", bad); } });
+    }
 
     boolean showing() { return sky != null && sky.isAttachedToWindow() && l.game == null; }
 
@@ -45,12 +51,12 @@ final class WarpHome {
         FrameLayout root = new FrameLayout(l);
         sky = new Sky(l, true); root.addView(sky, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout body = new LinearLayout(l); body.setPadding(l.px(44), l.px(32), l.px(36), l.px(32)); body.setClipToPadding(false); body.setClipChildren(false);
-        final boolean ready = imp.ready();
+        final android.net.Uri half = imp.busy() ? null : WarpPrepare.halfway(l); final boolean ready = !imp.busy() && imp.ready();
         LinearLayout left = new LinearLayout(l); left.setOrientation(LinearLayout.VERTICAL); left.setGravity(Gravity.BOTTOM); left.setClipChildren(false); left.setClipToPadding(false);
         left.addView(new Word(l), new LinearLayout.LayoutParams(-1, l.px(112)));
-        TextView go = button(imp.busy() ? "Importing…" : ready ? "Play" : "Import files", GOLD, INK, 20); go.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
+        TextView go = button(imp.busy() ? (WarpPrepare.running ? "Preparing…" : "Importing…") : ready ? "Play" : half != null ? "Continue" : "Import your game", GOLD, INK, 20); go.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
         go.setEnabled(!imp.busy()); go.setAlpha(imp.busy() ? .6f : 1);
-        go.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (imp.ready()) play(); else imp.pick(); } });
+        go.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (imp.ready()) play(); else if (WarpPrepare.halfway(l) != null) goOn(); else imp.pick(); } });
         LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(l.px(230), l.px(60)); gp.topMargin = l.px(20); left.addView(go, gp); first = go;
         if (ready) {
             CheckBox q = new CheckBox(l); q.setText("Quick start: skip this screen next time"); q.setTextColor(INK); q.setTextSize(14); q.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -60,7 +66,7 @@ final class WarpHome {
                 if (on) l.toast("Next time the game starts right away. To come back here: the \u2261 menu in the game, or hold the app's icon."); } });
             LinearLayout.LayoutParams qp = new LinearLayout.LayoutParams(-2, l.px(44)); qp.topMargin = l.px(10); left.addView(q, qp);
         } else {
-            TextView t = l.text("Your own game files, prepared once on a computer.", 14, INK, 500); t.setGravity(Gravity.CENTER_VERTICAL);
+            TextView t = l.text("Your own game file. This device prepares it once.", 14, INK, 500); t.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-2, l.px(44)); tp.topMargin = l.px(10); left.addView(t, tp);
         }
         body.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
@@ -72,12 +78,14 @@ final class WarpHome {
         go.setFocusedByDefault(true); go.requestFocus();
     }
 
+    void goOn() { WarpPrepare.home = this; WarpPrepare.start(l, WarpPrepare.halfway(l)); show(); }   // a preparation that was stopped
+
     // ---------------- The card: what is there, what is missing ----------------
     void fillCard(boolean ready) {
         card.addView(l.text("Game files", 17, INK, 700));
         line(card, imp.status(), 4);
-        TextView im = button("Replace files", WELL, BERRY, 14);
-        im.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { imp.pick(); } });
+        final boolean half = WarpPrepare.halfway(l) != null; TextView im = button(half ? "Continue" : "Replace files", WELL, BERRY, 14);
+        im.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (half) goOn(); else imp.pick(); } });
         TextView how = quiet("What do I need?"); how.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { helpFiles(); } });
         if (ready) pair(card, im, how);   // before that the big button on the left is Import files
         else { how.setPadding(0, 0, l.px(14), 0); LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, l.px(42)); p.topMargin = l.px(4); card.addView(how, p); }
@@ -116,20 +124,21 @@ final class WarpHome {
     }
 
     void progressCard() {
-        card.addView(l.text("Importing", 17, INK, 700));
-        step = l.text(imp.said, 13, SOFT, 400); step.setLineSpacing(0, 1.25f); step.setMinLines(2); step.setPadding(0, l.px(6), 0, l.px(12)); card.addView(step);
-        bar = new ProgressBar(l, null, android.R.attr.progressBarStyleHorizontal); bar.setMax(1000); bar.setProgress(imp.permille);
+        final boolean prep = WarpPrepare.running; card.addView(l.text(prep ? "Preparing your game" : "Importing", 17, INK, 700));
+        step = l.text(prep ? WarpPrepare.said : imp.said, 13, SOFT, 400); step.setLineSpacing(0, 1.25f); step.setMinLines(2); step.setPadding(0, l.px(6), 0, l.px(12)); card.addView(step);
+        bar = new ProgressBar(l, null, android.R.attr.progressBarStyleHorizontal); bar.setMax(1000); bar.setProgress(prep ? WarpPrepare.permille : imp.permille);
         bar.setProgressTintList(android.content.res.ColorStateList.valueOf(BERRY)); bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFFE9B8CF)); card.addView(bar, new LinearLayout.LayoutParams(-1, l.px(18)));
-        line(card, "Keep this screen open until it is done.", 10);
-        TextView c = button("Cancel", WELL, BERRY, 14); c.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { imp.cancel = true; } });
+        line(card, prep ? "Only needed once. Plug in the charger; you can turn the screen off or use other apps meanwhile." : "Keep this screen open until it is done.", 10);
+        TextView c = button(prep ? "Pause" : "Cancel", WELL, BERRY, 14); c.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { if (WarpPrepare.running) WarpPrepare.cancel(); else imp.cancel = true; } });
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, l.px(42)); p.topMargin = l.px(14); p.bottomMargin = l.px(8); card.addView(c, p); c.requestFocus();
     }
-    void progress() { if (step != null && imp.busy()) { step.setText(imp.said); bar.setProgress(imp.permille); } }
+    void progress() { if (step != null && imp.busy()) { boolean prep = WarpPrepare.running; step.setText(prep ? WarpPrepare.said : imp.said); bar.setProgress(prep ? WarpPrepare.permille : imp.permille); } }
 
     void helpFiles() {
-        dialog("What you need", "Two files made from your own copy of the game, on a computer:\n\n"
-            + "1.  WarpStar-GamePack.zip: the game's code and shaders, prepared for this app\n2.  RomFS.img: the game's data (about 20 GB)\n\n"
-            + "The guide on the project's GitHub page shows how to make them. Copy both to this device or its SD card, then press Import files and pick them, together or one by one.\n\n"
+        dialog("What you need", "One file: your own copy of Kirby Air Riders for Switch 2 as a .nup, with update 1.3.3 in it. Copy it to this device or its SD card, press Import, and pick it.\n\n"
+            + "This device then prepares the game, once. It needs about 11 GB of free room and takes up to half an hour, so plug in the charger. The game is read from your .nup afterwards, so leave that file where it is.\n\n"
+            + "Or prepare it on a computer, which makes two files to pick here:\n1.  WarpStar-GamePack.zip: the game's code and shaders, prepared for this app\n2.  RomFS.img: the game's data (about 20 GB)\n\n"
+            + "The guide on the project's GitHub page shows how to make them.\n\n"
             + "RomFS.img is read where it is, so leave it there afterwards. The pack can be deleted once it is imported.");
     }
     void helpLossless() {

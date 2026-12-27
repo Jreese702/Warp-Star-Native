@@ -54,6 +54,9 @@ def main():
     ap.add_argument('--defaults', help="with --autoplay: the game's android_defaults.txt, for assets/defaults.txt (WarpImport.settings: written beside an imported game)")
     ap.add_argument('--package', help='the app under another package name (a test install beside the real one)')
     ap.add_argument('--version-name', help="the app's version, as Android's settings and DroidPlay's Phones page show it (the manifest's 0.1 otherwise)")
+    ap.add_argument('--driver', help='with --autoplay: a Vulkan driver for Adreno GPUs that comes with the app (assets/driver, Edition.driver)')
+    ap.add_argument('--lists', help='with --autoplay: a folder of pipeline lists learned by play (assets/lists, Edition.lists)')
+    ap.add_argument('--prep', help='with --autoplay: the folder dm/android/prep/make_prep.py makes, for assets/prep.zip (WarpPrepare.java); its libraries come with --lib')
     a = ap.parse_args()
     for so in a.so:
         n = os.path.basename(so)
@@ -76,6 +79,7 @@ def main():
         with open(os.path.join(HERE, '..', 'apk', 'AndroidManifest.game.xml' if a.game_app else 'AndroidManifest.xml'), encoding='utf-8') as f: manifest = f.read()
         if a.game_app: manifest = manifest.replace('@PACKAGE@', game_package(a.game_app)).replace('@LIB@', f'dmhost_{a.game_app.upper()}')
         # the label always: the application element's is replaced whole, and an app with none shows its package name (org.nxnative.android)
+        if a.prep: manifest = manifest.replace('<!--prepare', '').replace('prepare-->', '')   # the service and its permissions, for the app that prepares a game itself
         attrs, res = f' android:label={quoteattr(a.label or "DroidPlay")}', []
         if a.icon:
             ext = os.path.splitext(a.icon)[1].lower()
@@ -143,6 +147,14 @@ def main():
                         df = os.path.join(d, 'defaults.txt')
                         with open(a.defaults, encoding='utf-8') as f: ls = [x.strip() for x in f if '=' in x and not x.lstrip().startswith('#')]
                         open(df, 'w', encoding='utf-8', newline='\n').write(''.join(x + '\n' for x in ls)); put(z, df, 'assets/defaults.txt')
+                if a.driver: put(z, a.driver, f'assets/driver/{os.path.basename(a.driver)}'); put(z, os.path.join(HERE, '..', '..', 'third_party', 'turnipz', 'LICENSE'), 'assets/LICENSE-TurnipZ.txt')
+                for f in sorted(os.listdir(a.lists)) if a.lists else []: put(z, os.path.join(a.lists, f), f'assets/lists/{f}')
+                if a.prep:   # one stored entry, deflated inside: the app unpacks it itself
+                    pz = os.path.join(d, 'prep.zip')
+                    with zipfile.ZipFile(pz, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as y:
+                        for root, _, fs in sorted(os.walk(a.prep)):
+                            for f in sorted(fs): y.write(os.path.join(root, f), os.path.relpath(os.path.join(root, f), a.prep).replace(os.sep, '/'))
+                    put(z, pz, 'assets/prep.zip', compress_type=zipfile.ZIP_STORED)
                 if a.game_app:
                     # the game's files as games/<title ID>/ holds them (folders given as links are followed), then the RomFS image stored: GameStart opens it with
                     # AssetManager.openFd, which takes only an uncompressed entry, and the host reads it at its offset in the APK

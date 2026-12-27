@@ -1,6 +1,7 @@
 // The start screen's Import files (WarpHome.java): the files picked in Android's own file picker, each known by its first bytes, whatever it is called.
 //   the game pack (a ZIP, scripts/make_warp_pack.py): unpacked beside the game's folder first, then moved in whole, so an import cut short leaves the old one as it was.
 //     What the player made stays: launcher.txt, map_view.txt, the save (internal storage).
+//   the game itself (a .nup): prepared on the device (WarpPrepare.java) and read where it lies from then on. The two files above it are the way over a computer.
 //   RomFS.img ("DMROMFS1"): not copied. The picker's lasting read grant is kept, and GameActivity gives the host the open file (DM_ROMFS=fd:...).
 //   Lossless.dll (a Windows DLL): copied to <external files>/Lossless.dll, where front_fg.inc reads its shaders.
 package org.nxnative.android;
@@ -34,7 +35,7 @@ final class WarpImport {
     static final String[] PARTS = {"code", "spv", "font", "aoc", "icon.jpg", "control.nacp", "game.json", "cs_keys.txt"};   // all a pack may hold
     final WarpHome h; final Launcher l; volatile boolean cancel; volatile String said = ""; volatile int permille; volatile Thread work;
     WarpImport(WarpHome h) { this.h = h; l = h.l; }
-    boolean busy() { return work != null; }
+    boolean busy() { return work != null || WarpPrepare.running; }
     File dir() { return new File(l.games, l.autoplayId); }
     File dll() { return new File(l.ext, "Lossless.dll"); }
 
@@ -44,10 +45,19 @@ final class WarpImport {
     static final String NONE = "none";
     // null: the game's data is there and readable. NONE: never given. Else what is wrong with it
     String romfsWhy() {
+        String d = l.app.getString(WarpPrepare.DUMP, null);
+        if (d != null) return new File(dir(), "RomFS.img").isFile() ? checkDump(l, Uri.parse(d), dir()) : NONE;
         String u = l.app.getString(URI, null);
         if (u != null) return check(l, Uri.parse(u), want());
         String p = l.envFile.get("DM_ROMFS"); if (p == null) p = Launcher.readKeys(new File(dir(), "defaults.txt")).get("DM_ROMFS");
         return p != null && new File(p).canRead() || new File(dir(), "RomFS.img").canRead() || new File(dir(), "RomFS").isDirectory() ? null : NONE;
+    }
+    static String checkDump(Context c, Uri u, File dir) {   // the game file a prepared game reads from: still there, still the same
+        long want = 0; try { want = new JSONObject(new String(Launcher.readAll(new File(dir, "game.json")), StandardCharsets.UTF_8)).optLong("dump_bytes"); } catch (Exception e) { }
+        try (ParcelFileDescriptor f = c.getContentResolver().openFileDescriptor(u, "r")) {
+            byte[] b = new byte[3]; if (f == null || Os.pread(f.getFileDescriptor(), b, 0, 3, 0) != 3) return "Your game file can't be opened. Pick it again.";
+            return b[0] == 'N' && b[1] == 'U' && b[2] == 'P' && f.getStatSize() == want ? null : "Your game file changed since it was prepared. Pick it again.";
+        } catch (Exception e) { return "Your game file was moved or deleted. Put it back, or pick it again."; }
     }
     long want() { return Launcher.romfsBytes(dir()); }   // the pack's own RomFS size; 0: no pack yet
     static String check(Context c, Uri u, long want) {
@@ -59,8 +69,9 @@ final class WarpImport {
         } catch (Exception e) { return "RomFS.img was moved or deleted. Pick it again."; }
     }
     String status() {
-        boolean p = packReady(); String r = romfsWhy();
-        if (!p && r == NONE) return "Nothing added yet. Pick your game pack and RomFS.img.";
+        boolean p = packReady(); String r = romfsWhy(); if (WarpPrepare.halfway(l) != null) return "Your game file is partly prepared. Press Continue to finish it.";
+        if (!p && r == NONE) return "Nothing added yet. Pick your own game file (.nup), and this device prepares it.";
+        if (l.app.getString(WarpPrepare.DUMP, null) != null) { if (r != null) return r == NONE ? "Pick your game file (.nup) again." : r; for (Launcher.Game g : l.scan()) if (g.id.equalsIgnoreCase(l.autoplayId)) return g.name + ". Ready to play. The game is read from your .nup file, so leave that where it is."; }
         if (!p) return r == null ? "RomFS.img is in. The game pack is still missing." : r + " The game pack is missing too.";
         if (r != null) return r == NONE ? "The game pack is in. RomFS.img is still missing." : r;
         for (Launcher.Game g : l.scan()) if (g.id.equalsIgnoreCase(l.autoplayId)) return g.name + (g.version != null ? " " + g.version : "") + String.format(Locale.ROOT, ", %.1f GB. Ready to play.", g.bytes / 1073741824.0);
@@ -91,9 +102,9 @@ final class WarpImport {
         work = new Thread(new Runnable() { public void run() {
             final StringBuilder out = new StringBuilder(); boolean bad = false;
             for (Uri u : us) { String r; try { r = one(u); } catch (Stopped e) { r = "Import cancelled. Nothing was changed."; bad = true; } catch (Exception e) { Log.w(Launcher.TAG, "import: " + e, e); r = name(u) + ": " + (e.getMessage() != null ? e.getMessage() : e.toString()); bad = true; }
-                if (out.length() > 0) out.append("\n\n"); out.append(r); if (r.startsWith("!")) bad = true; }
+                if (r.isEmpty()) continue; if (out.length() > 0) out.append("\n\n"); out.append(r); if (r.startsWith("!")) bad = true; }
             Launcher.deleteTree(staging()); final boolean wrong = bad; work = null;
-            l.ui.post(new Runnable() { public void run() { if (l.isFinishing() || l.isDestroyed()) return; h.show(); String m = out.toString().replace("!", ""); if (wrong) h.dialog("Import", m); else l.toast(m); } });
+            l.ui.post(new Runnable() { public void run() { if (l.isFinishing() || l.isDestroyed()) return; h.show(); String m = out.toString().replace("!", ""); if (m.isEmpty()) return; if (wrong) h.dialog("Import", m); else l.toast(m); } });
         } }, "import"); work.start(); h.show();
         return true;
     }
@@ -115,9 +126,15 @@ final class WarpImport {
         if (m.equals("DMROMFS1")) return romfs(u);
         if (m.startsWith("PK\u0003\u0004")) return pack(u, size, n);
         if (m.startsWith("MZ")) return lossless(u, size);
+        if (m.startsWith("NUP")) return dump(u);
         String low = n.toLowerCase(Locale.ROOT);
-        if (m.startsWith("PFS0") || low.matches(".*\\.(nsp|nsz|xci|xcz|nup|nca)")) return "!" + n + " is a game dump. This app needs the two files made from it on a computer: the game pack and RomFS.img.";
-        return "!" + n + " isn't a game pack, a RomFS.img or Lossless.dll.";
+        if (m.startsWith("PFS0") || low.matches(".*\\.(nsp|nsz|xci|xcz|nup|nca)")) return "!" + n + " is a kind of game file this app can't prepare yet. It takes a .nup, or the two files made on a computer: the game pack and RomFS.img.";
+        return "!" + n + " isn't a .nup game file, a game pack, a RomFS.img or Lossless.dll.";
+    }
+    String dump(final Uri u) {   // "": the start screen shows its progress
+        try { l.getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+        catch (SecurityException e) { return "!That app doesn't let the game file be read later. Pick it from this device's storage or SD card."; }
+        WarpPrepare.home = h; WarpPrepare.start(l, u); return WarpPrepare.running ? "" : "!Preparing could not start. Try again.";
     }
 
     String romfs(Uri u) throws Exception {
@@ -175,17 +192,22 @@ final class WarpImport {
         }
         if (!new File(st, "code/main.fixups.tsv").isFile() || !new File(st, "spv").isDirectory()) return "!" + n + " isn't complete. Copy it to this device again.";
         say("Finishing…", 995); if (!dst.isDirectory() && !dst.mkdirs()) throw new IOException("can't make " + dst);
-        for (String p : PARTS) {   // the new one in, then the old one gone
-            File from = new File(st, p), to = new File(dst, p), old = new File(st, "old." + p); if (!from.exists()) continue;
+        String was = l.app.getString(WarpPrepare.DUMP, null); if (was != null) { l.app.edit().remove(WarpPrepare.DUMP).commit(); new File(dst, "RomFS.img").delete(); WarpPrepare.letGo(l, was); }   // back to the computer's two files
+        moveIn(st, dst, st);
+        settings(l, dst); return "The game pack is in. You can delete " + n + " now.";
+    }
+
+    static void moveIn(File st, File dst, File gone) throws IOException {   // each part: the new one in, the old one out of the way
+        for (String p : (String.join("/", PARTS) + "/RomFS.img").split("/")) {
+            File from = new File(st, p), to = new File(dst, p), old = new File(gone, "old." + p); if (!from.exists()) continue;
             if (to.exists() && !to.renameTo(old)) throw new IOException("can't replace " + to); if (!from.renameTo(to)) { old.renameTo(to); throw new IOException("can't move " + p + " into place"); }
         }
-        settings(l, dst); return "The game pack is in. You can delete " + n + " now.";
     }
 
     // The game's tested settings come with the app (assets/defaults.txt), so an update of the app brings its own: written for a folder that has none, or whose own came from
     // the app before. A defaults.txt pushed from a computer (no mark in its first line) stays as it is
     static final String MARK = "# from the app: ";
-    static void settings(Launcher l, File dir) {
+    static void settings(Context l, File dir) {
         try {
             File f = new File(dir, "defaults.txt"); byte[] was = Launcher.readAll(f); String old = was != null ? new String(was, StandardCharsets.UTF_8) : null; if (old != null && !old.startsWith(MARK)) return;
             android.content.pm.PackageInfo p = l.getPackageManager().getPackageInfo(l.getPackageName(), 0); String first = MARK + p.versionName + " " + p.lastUpdateTime + "\n"; if (old != null && old.startsWith(first)) return;

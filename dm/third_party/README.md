@@ -19,3 +19,7 @@ A few more notes:
 - `flip/tool/` also carries three single-header libraries used by the FLIP command-line tool: `stb_image.h` (2.23), `stb_image_write.h` (1.13) and `tinyexr.h`. Their license notices are in the files themselves.
 - `dav1d/README.md`, `libvpx/README.md`, `stb_vorbis/README.md`, `ryujinx/README.md`, `vulkan-headers/README.md` and `libadrenotools/README.md` record where each came from and what it is used for.
 - Four pieces of third-party code live outside this directory: `dm/gfx/nvn/include/nvn.h` (MIT, author named in the file header), the layout size algorithm in `dm/gfx/nvn/nvn_tex.c`, ported from deko3d (zlib license), and two adapted from MacNativeGames (MIT, license text in `macnativegames/LICENSE`): in `dm/gfx/nvn/nvn_mtl.m` the GPU widening of 8-bit indices (`wide_*`) and the in-pass clear triangles (`clear_color_tri` / `clear_ds_tri`), from its `widen_u8_gpu` and `clear_quad` / `clear_ds_quad`, and the Tears of the Kingdom visibility-counter lowering in `dm/gfx/tools/dmsh_xlate/Program.cs` (`VertexCounterLowering`).
+
+**turnipz/**: the licence (MIT) of TurnipZ 0.5.0 by Charlie Sánz (https://github.com/AlexSanz0902/turnip-sd865-z), a modified Mesa Turnip driver that comes with Warp Star Native's apps, not with this source.
+
+**lz4/**: LZ4 1.10's decoder (lz4.c, lz4.h) by Yann Collet, BSD 2-Clause (in lz4.h), as python-lz4 4.4.5 ships it. Warp Star Native's Prepare (dm/android/prep) unpacks the game's code with it on the device.

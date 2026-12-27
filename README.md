@@ -16,21 +16,33 @@ On a dual-screen handheld like the AYN Thor, the second screen is part of the ga
 
 ## Set up
 
-**1. Prepare your game on a computer (once).** This converts your own dump into files the app can use. It needs the source code of this project, Python 3.11 or newer, and about 80 GB of free space. The shaders are the slow part.
+**1. Copy your game to your handheld**, or to its SD card. The app takes your own copy as one `.nup` file with update 1.3.3 in it.
+
+**2. Install one of the two apps, open it, press Import your game and pick the file.** The app prepares the game by itself. This happens once, takes about half an hour on the AYN Thor, needs about 11 GB of free room, and works best on the charger. You can turn the screen off meanwhile, and if it gets interrupted it goes on where it stopped.
+
+**3. Press Play.** The first start compiles the shaders for your device, which takes a while longer. Let it finish: skipping it makes the first races stutter badly. Tick **Quick start** to go straight into the game next time. To get back to the start screen, open the ≡ menu in the game or hold the app's icon.
+
+Leave your `.nup` where it is afterwards: the app reads the game from it, so the big files aren't stored twice.
+
+<details>
+<summary><b>Is your copy an NSP? Prepare it on a computer instead</b></summary>
+
+This converts your own dump into files the app can use. It needs the source code of this project, Python 3.12 or 3.13, and about 80 GB of free space. The shaders are the slow part.
 
 ```
-python scripts/build_android_from_nsp.py --setup
+python -m pip install lz4 "capstone>=5,<6" fonttools zbic backports.zstd
+python scripts/build_android_from_nsp.py --setup --accept-android-licenses
 python scripts/build_android_from_nsp.py "<folder with your dump>" --no-push
 python scripts/make_warp_pack.py "<that folder>/040077201BE50000_build"
 ```
 
+Run them one at a time, in the folder of the source code that holds `scripts`. The first one installs the Python packages, the second one everything else the build needs (.NET, Java and the Android tools). `--accept-android-licenses` means you accept the [Android SDK licence](https://developer.android.com/studio/terms). If your dump is a `.nup` file, put it in a folder of its own and use that folder. If it is an NSP, add `-k "<your prod.keys>"` to the third command.
+
 You get two files: `WarpStar-GamePack.zip` (about 2.4 GB) and `RomFS.img` (about 20 GB). The last command prints where they are.
 
-**2. Copy both files to your handheld**, anywhere you like. Keep `RomFS.img` there afterwards: the app reads it in place, so it doesn't take up space twice. The pack can be deleted once it is imported.
+Copy both files to your handheld, press **Import your game** in the app and pick them, together or one by one. Keep `RomFS.img` there afterwards: the app reads it in place. The pack can be deleted once it is imported.
 
-**3. Install one of the two apps, open it and press Import files.** Pick both files at once.
-
-**4. Press Play.** Tick **Quick start** to go straight into the game next time. To get back to the start screen, open the ≡ menu in the game or hold the app's icon.
+</details>
 
 ### Frame generation (optional)
 
@@ -48,6 +60,10 @@ If you own [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless
 Warp Star Native is built on [DroidPlay Core](https://github.com/enjoyerofslop/droidplay-core), which grew out of [nxnative](https://github.com/seedds/nxnative) by seedds and [nxnative-android](https://github.com/RogelioLB/nxnative-android) by RogelioLB (MIT). None of this would exist without them.
 
 Frame generation uses [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) by PancakeTAS and contributors, by way of the Eden Emulator project (GPL-3.0-or-later), so the apps as a whole are released under the **GPL-3.0**. The licence texts are in [LICENSE-GPL-3.0.txt](LICENSE-GPL-3.0.txt) and [LICENSE](LICENSE) (MIT, for DroidPlay Core's own code). Each third-party part keeps its own licence: see [dm/third_party](dm/third_party/README.md).
+
+Preparing the game on the device follows the way of [Banana Native](https://git.eden-emu.dev/moceure/BananaNative) by moceure and contributors, and uses [CPython](https://www.python.org) (PSF licence), Microsoft's .NET runtime (MIT) and [LZ4](https://github.com/lz4/lz4) by Yann Collet (BSD).
+
+The app comes with an open graphics driver for Adreno, [TurnipZ 0.5.0](https://github.com/AlexSanz0902/turnip-sd865-z) by Charlie Sánz, a modified [Mesa Turnip](https://docs.mesa3d.org/drivers/freedreno.html) (MIT). Qualcomm's own driver crashes in this game.
 
 DroidPlay Core's own README, with everything about the engine underneath, is kept as [README-DroidPlay-Core.md](README-DroidPlay-Core.md).
 
